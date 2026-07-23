@@ -238,6 +238,34 @@ Ogni controllo ha un'icona **ⓘ** con la spiegazione contestuale. In sintesi:
 5. **Download** — STL (stampa), 3MF (unità già dichiarate), Ricetta (JSON per
    riprodurre/modificare il modello in seguito).
 
+### Dimensioni del contenitore
+
+Il footprint segue il passo Gridfinity: **larghezza = Griglia X × 42 − 0,5 mm**,
+**profondità = Griglia Y × 42 − 0,5 mm** (il mezzo millimetro è il gioco per l'incastro
+nella base). L'altezza si regola con **Altezza Z**, in unità Gridfinity da **7 mm**:
+
+| Altezza Z | Altezza totale | Uso tipico |
+|---|---|---|
+| 2 | 14 mm | minuterie piatte |
+| 3 | 21 mm | bin basso |
+| 4 (default) | 28 mm | bin standard |
+| 6 | 42 mm | oggetti alti |
+| … fino a 20 | 140 mm | |
+
+Regole collegate:
+
+- **Stacking lip** attivo aggiunge **4,75 mm** sopra la quota nominale (bordo di
+  impilamento): non conta nel passo di stacking, il bin sopra si appoggia alla quota
+  nominale.
+- **Profondità della tasca = Altezza totale − Quota pavimento** (pavimento minimo
+  5,95 mm, per lasciare spazio a piedini e magneti). Tasca più profonda → alzare
+  Altezza Z oppure abbassare Quota pavimento. In alternativa `pocket_depth_mm` nella
+  ricetta fissa la profondità esatta indipendentemente dal pavimento.
+- Restare su **multipli interi di 7 mm** (cioè valori interi di Altezza Z) mantiene i
+  bin affiancati allineati in altezza secondo lo standard Gridfinity.
+- Se la sagoma non entra nella griglia scelta, l'app rifiuta la generazione indicando
+  la **griglia minima** richiesta (es. «minimo 3 × 2»).
+
 ### Come scattare una buona foto
 
 - Oggetto su A4 piano, foglio **interamente** visibile.
