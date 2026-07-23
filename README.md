@@ -1,0 +1,445 @@
+# Gridfinity Photo
+
+Webapp **100 % locale** che trasforma la foto di un oggetto appoggiato su un foglio A4
+in un bin Gridfinity su misura, esportabile in **STL** e **3MF**. Il foglio A4 fa da
+riferimento metrico: nessuna API esterna, nessun CDN, nessuna telemetria — le immagini
+non lasciano mai la macchina su cui gira il server.
+
+> **Repo privato.** Contiene anche `genera_modello.py`, lo script originale verificato
+> da cui deriva il motore geometrico della webapp.
+
+---
+
+## Indice
+
+1. [Come funziona (pipeline)](#come-funziona-pipeline)
+2. [Struttura del progetto](#struttura-del-progetto)
+3. [La codebase in dettaglio](#la-codebase-in-dettaglio)
+4. [API HTTP](#api-http)
+5. [Uso dell'interfaccia](#uso-dellinterfaccia)
+6. [Requisiti](#requisiti)
+7. [Avvio locale (macOS / Linux)](#avvio-locale-macos--linux)
+8. [Docker](#docker)
+9. [Provisioning su server (Ubuntu 24.04)](#provisioning-su-server-ubuntu-2404)
+10. [Test e calibrazione](#test-e-calibrazione)
+11. [Limiti noti](#limiti-noti)
+
+---
+
+## Come funziona (pipeline)
+
+1. **Upload foto** (JPEG/PNG) con l'oggetto appoggiato su un A4 interamente visibile.
+2. **Rilevamento foglio** — Canny + ricerca del quadrilatero convesso più grande
+   (≥ 20 % del frame). Se fallisce, l'utente clicca i quattro angoli a mano.
+3. **Rettifica prospettica** — omografia che riporta il foglio a 2100 × 2970 px
+   (o ruotato se orizzontale): **0,1 mm per pixel**, la scala metrica dell'intero sistema.
+4. **Segmentazione oggetto** — distanza colore nello spazio LAB dal fondo (mediana del
+   bordo del foglio), morfologia, componente connessa più grande, raffinamento GrabCut.
+5. **Correzione manuale** (opzionale) — pennello Aggiungi/Cancella direttamente
+   sull'anteprima; la maschera viene modificata lato server.
+6. **Estrazione contorno** — `approxPolyDP` con tolleranza in mm, poi trasformazioni
+   opzionali (convessa, rettangolo minimo, rettangolo raccordato, simmetrizzata),
+   levigatura di Chaikin, **correzione di parallasse** (scala il contorno di
+   `(distanza − altezza) / distanza`) e **flip dell'asse Y** (le immagini hanno Y verso
+   il basso, i modelli 3D verso l'alto: senza flip la tasca risulterebbe specchiata).
+7. **Generazione mesh** — base Gridfinity a 4 livelli (piedini loft 35,6 → 41,5 mm su
+   passo 42), corpo, tasca per differenza booleana (motore **Manifold**), optional:
+   magneti, viti, smusso magneti, scassi dita, stacking lip col profilo di accoppiamento
+   vero, linguetta etichetta, testo inciso, supporti interni, base alleggerita.
+8. **Verifica ed export** — controllo watertight obbligatorio, STL + 3MF + ricetta JSON,
+   anteprima GLB nel viewer Three.js.
+
+Precisione realistica dell'ingombro: **± 0,5–1 mm** con una buona foto.
+
+---
+
+## Struttura del progetto
+
+```
+.
+├── backend/
+│   └── app/
+│       ├── main.py            # API FastAPI, gestione errori, download, pulizia jobs
+│       ├── models.py          # Schemi Pydantic (opzioni analisi, parametri bin)
+│       ├── image_pipeline.py  # Visione: foglio, rettifica, maschera, contorno, EXIF
+│       └── geometry.py        # Motore 3D: loft, booleane Manifold, export 3MF/GLB
+├── frontend/
+│   ├── src/main.tsx           # SPA React: upload, pennello, parametri, viewer 3D
+│   ├── src/style.css
+│   └── dist/                  # build (generata, non versionata)
+├── tests/
+│   ├── test_pipeline.py       # A4 sintetico, prospettiva, parallasse, specchiatura, EXIF
+│   └── test_geometry.py       # watertight, dimensioni, magneti, tasca, lip, 3MF
+├── samples/                   # foto sintetica + STL/3MF attesi per confronto
+├── genera_modello.py          # script originale di riferimento (Ricoh GR III)
+├── run.sh                     # bootstrap locale: venv + npm build + uvicorn
+├── Dockerfile                 # build multi-stage (node → python slim)
+├── docker-compose.yml
+└── requirements.txt
+```
+
+---
+
+## La codebase in dettaglio
+
+### `backend/app/models.py`
+
+Tutti i contratti dati, validati da Pydantic v2:
+
+- **`AnalyzeOptions`** — opzioni dell'analisi foto: `corners` (esattamente 4, se
+  manuali), `distance_mm` (100–5000), `object_height_mm`, `parallax_enabled`,
+  `shadow_sensitivity` (0–1), `simplify_mm`, `smooth`, `shape_mode`
+  (`raw | hull | min-rect | rounded-rect | symmetrised`), `corner_radius_mm`.
+- **`BinParams`** — tutti i parametri del bin: griglia (`grid_x/y` 1–12, `height_z`
+  1–20 in unità da 7 mm), `clearance_mm`, `floor_z_mm` (≥ 5,95), `pocket_depth_mm`
+  (opzionale: se assente la tasca arriva fino al pavimento), smussi, cavità multiple,
+  magneti/viti/smusso, scassi dita (lati, larghezza, raggio, profondità), stacking lip,
+  base lite, supporti (`none | corners | perimeter | rib` + dimensione e altezza),
+  linguetta etichetta, `embossed_text` + `text_depth_mm`, `filename_prefix`.
+  Un validatore incrociato impedisce pavimento sopra la sommità.
+- **`RefineRequest` / `MaskEdit`** — colpi di pennello in mm nello spazio
+  dell'immagine rettificata (Y verso il basso), raggio 0–30 mm, modo `add | erase`.
+- **`GenerateRequest`**, **`RecipeImport`** — contorno + parametri; import ricetta JSON.
+
+### `backend/app/image_pipeline.py`
+
+Scala globale `MM_PER_PX = 0.1`. Funzioni principali:
+
+| Funzione | Cosa fa |
+|---|---|
+| `detect_sheet` | downscale a 2000 px, bilateral filter, Canny 40/120, dilata, contorni, quadrilatero convesso più grande ≥ 20 % del frame |
+| `order_corners` | ordina 4 punti in senso orario partendo dall'alto-sinistra |
+| `rectify` | omografia verso 2100×2970 (ritratto) o 2970×2100 (paesaggio) |
+| `segment_object` | LAB, mediana del bordo (5 %) come colore carta, soglia `10 + sensibilità·24`, open/close morfologici, componente più grande, GrabCut 2 iterazioni |
+| `outline_from_mask` | contorno esterno più grande → `approxPolyDP` → Shapely → modalità forma → **flip Y** → parallasse → Chaikin opzionale. `rounded-rect` raccorda con `buffer(-r).buffer(r)` |
+| `exif_distance` | stima distanza da `FocalLengthIn35mmFilm` (cercato **anche nella sub-IFD Exif 0x8769**, dove sta nelle foto reali) |
+| `analyze_bytes` | orchesttra tutto e salva lo stato in `ANALYSES` (max **8 voci FIFO**: ogni voce tiene ~25 MB di immagine rettificata) |
+| `preview` | PNG 420 px con il bordo maschera evidenziato, base64 |
+
+La larghezza reale del lato del foglio usata per il calcolo EXIF è **210 o 297 mm a
+seconda dell'orientamento** rilevato.
+
+### `backend/app/geometry.py`
+
+Motore solido su **trimesh + Manifold** (booleane robuste) e **Shapely** (2D).
+
+- `rrect` — rettangolo raccordato come lista punti; `loft` — solido per sezioni
+  successive (usato per piedini e profilo lip); `prism` — estrusione Shapely;
+  `frustum` — cono troncato per lo smusso magneti (revolve); `wall_scoop` — capsula
+  orizzontale per gli scassi dita; `text_solid` — testo → bitmap Pillow → contorni
+  OpenCV (con fori) → poligoni Shapely → estrusione.
+- `build_mesh(outline, p)`:
+  1. normalizza il contorno (buffer del gioco, centratura);
+  2. calcola la **griglia minima** e rifiuta richieste troppo piccole (errore 422 con
+     il minimo indicato);
+  3. piedini profilo Gridfinity `(0; 35,6) (0,8; 37,2) (2,6; 37,2) (4,75; 41,5)` +
+     corpo `42·n − 0,5`;
+  4. base lite: svuota fino a `pavimento − 1,6` (il fondo tasca resta pieno);
+  5. tasche (una o in griglia), apertura superiore, smusso bordo, supporti;
+  6. magneti Ø6,5×2,4 ± smusso conico, viti Ø3×6, foro espulsione;
+  7. **stacking lip**: anello col profilo speculare del piede (+0,5 mm di gioco), così
+     il bin sopra si centra davvero;
+  8. scassi dita come capsule di lunghezza finita sulle pareti scelte;
+  9. linguetta etichetta **verso l'interno** (mai oltre il footprint: romperebbe il
+     passo 42 mm);
+  10. testo inciso sulla parete frontale;
+  11. `merge_vertices` + **controllo watertight** (errore se la mesh non è chiusa).
+- `export_3mf` — 3MF minimale scritto a mano (zip: content types, rels, modello XML in
+  millimetri); `glb_b64` — GLB base64 per il viewer.
+
+### `backend/app/main.py`
+
+FastAPI. Punti chiave:
+
+- errori JSON uniformi `{code, message, hint}`; l'handler 500 **non espone i dettagli
+  interni** (li logga sul server);
+- lavoro pesante (analisi, mesh, export, GLB) in **threadpool** per non bloccare
+  l'event loop;
+- `jobs/` con **pulizia automatica** dei file più vecchi di 24 h (all'avvio e a ogni
+  generazione);
+- `/api/download` usa il `filename_prefix` della ricetta per il nome file;
+- il pennello (`/api/mask/refine`) riusa le opzioni dell'analisi originale
+  (forma, levigatura, parallasse, raggio) e restituisce anche ingombro e area aggiornati;
+- la SPA compilata viene servita da `/` se `frontend/dist` esiste.
+
+### `frontend/src/main.tsx`
+
+SPA React (Vite + TypeScript) in un solo file:
+
+- **`App`** — stato foto/analisi/parametri; ogni modifica ai parametri rigenera il
+  modello con debounce di 700 ms; le modifiche alle opzioni di acquisizione rianalizzano
+  la foto (riusando gli angoli manuali se c'erano);
+- **click 4 angoli** sulla foto quando il rilevamento automatico fallisce;
+- **pennello maschera** — Aggiungi/Cancella con raggio 1–20 mm, tratto campionato e
+  inviato a `/api/mask/refine` al rilascio, cursore circolare che segue il puntatore;
+- **`Viewer`** — Three.js + GLTFLoader + OrbitControls, luci e griglia;
+- **`Info`** — icona ⓘ su ogni controllo: popover con spiegazione, uno alla volta,
+  ancoraggio automatico (destra/alto vicino ai bordi), accessibile da tastiera;
+- **`Field`** — slider con etichetta, valore, unità e info.
+
+### `genera_modello.py`
+
+Script originale (bin 3×2×4 per Ricoh GR III) conservato come **riferimento
+verificato**: stesso profilo a 4 livelli e stesso motore booleano della webapp, ma con
+misure cablate. Non viene importato dalla webapp.
+
+### `tests/`
+
+- `test_pipeline.py` — A4 sintetico con rettangolo 80×40 (tolleranza 0,5 mm frontale,
+  0,8 mm in prospettiva), fattore di parallasse, **test anti-specchiatura** con sagoma
+  asimmetrica, validazione 4 angoli, EXIF con entrambi gli orientamenti.
+- `test_geometry.py` — watertight, dimensioni 125,5×83,5×28, 24 fori magnete,
+  profondità tasca, pavimento con base lite, etichetta dentro il footprint, stacking
+  lip, parametri incisione/smusso/scassi, round-trip 3MF (volume identico a 10⁻³).
+
+---
+
+## API HTTP
+
+| Metodo | Percorso | Descrizione |
+|---|---|---|
+| `POST` | `/api/analyze` | multipart: `image` (file) + `options` (JSON `AnalyzeOptions`). Restituisce `analysis_id`, contorno mm, bbox, area, anteprima, quad foglio, distanza/EXIF, warning prospettiva |
+| `POST` | `/api/mask/refine` | JSON `RefineRequest`: colpi di pennello. Restituisce contorno, anteprima, bbox, area aggiornati |
+| `POST` | `/api/generate` | JSON `{outline_mm, params}`. Restituisce GLB base64, statistiche (volume, bbox, watertight, griglia minima) e `job_id` |
+| `GET` | `/api/download/{job}.stl\|3mf\|json` | scarica i file del job (nome dal `filename_prefix`) |
+| `POST` | `/api/recipe/import` | valida una ricetta JSON e restituisce i parametri normalizzati |
+| `GET` | `/api/health` | `{"status": "ok"}` |
+
+Errori sempre in forma `{"code": "...", "message": "...", "hint": "..."}` con status
+422/404/500. Codici: `sheet_not_found`, `object_not_found`, `invalid_parameters`,
+`invalid_image`, `geometry_invalid`, `analysis_expired`, `invalid_recipe`, `not_found`,
+`internal_error`.
+
+Esempio:
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/api/analyze \
+  -F image=@foto.jpg \
+  -F 'options={"shadow_sensitivity":0.5,"object_height_mm":33.2}'
+```
+
+---
+
+## Uso dell'interfaccia
+
+Ogni controllo ha un'icona **ⓘ** con la spiegazione contestuale. In sintesi:
+
+1. **01 · Acquisizione** — trascina la foto, poi «Rileva foglio e oggetto». Se il
+   foglio non viene trovato, clicca i quattro angoli sulla foto (in qualsiasi ordine).
+2. **02 · Misure e forma** — altezza oggetto (per la parallasse: **misurala col
+   calibro**, la foto da sola non può ricavarla), distanza di scatto (ignorata se la
+   foto ha EXIF), sensibilità ombre, modalità forma, levigatura. Ogni modifica
+   rianalizza da sola.
+3. **Correzione maschera** — sopra l'anteprima: «+ Aggiungi» / «− Cancella» + raggio;
+   trascina sul disegno. Contorno, misure e modello si aggiornano da soli.
+4. **03 · Parametri** — griglia, altezza, gioco, quota pavimento, smussi, cavità,
+   supporti, scassi dita, etichetta, testo inciso, magneti/viti, stacking lip, base
+   lite. Rigenerazione automatica con debounce.
+5. **Download** — STL (stampa), 3MF (unità già dichiarate), Ricetta (JSON per
+   riprodurre/modificare il modello in seguito).
+
+### Come scattare una buona foto
+
+- Oggetto su A4 piano, foglio **interamente** visibile.
+- Fotocamera parallela al foglio, più lontana possibile, zoom per riempire il frame.
+- Luce diffusa; sfondo che contrasti col bordo del foglio.
+- Oggetti bianchi/trasparenti o ombre nette → correggere col pennello.
+
+---
+
+## Requisiti
+
+| Componente | Versione |
+|---|---|
+| Python | ≥ 3.11 (testato con 3.14) |
+| Node.js | ≥ 20 (solo per la build del frontend) |
+| Librerie Python | vedi `requirements.txt` (FastAPI, OpenCV headless, NumPy, Shapely, trimesh, **manifold3d**, Pillow) |
+| Sistema | macOS o Linux; su Linux servono `libgl1` e `libglib2.0-0` per OpenCV |
+
+---
+
+## Avvio locale (macOS / Linux)
+
+```bash
+chmod +x run.sh
+./run.sh
+```
+
+Al primo avvio crea `.venv`, installa le dipendenze, compila il frontend e avvia
+uvicorn su `http://127.0.0.1:8000`. I file generati finiscono in `jobs/` (auto-pulizia
+dopo 24 h).
+
+---
+
+## Docker
+
+```bash
+docker compose up --build
+```
+
+Build multi-stage: Node 22 compila la SPA, l'immagine finale è `python:3.12-slim` con
+le sole librerie di sistema necessarie. Porta 8000, volume `./jobs` per i file generati.
+
+---
+
+## Provisioning su server (Ubuntu 24.04)
+
+> ⚠️ **L'applicazione non ha autenticazione né multi-utente**: nasce per uso locale.
+> Su un server **non esporla mai direttamente su Internet**: mettila dietro nginx con
+> HTTP Basic Auth (sotto), una VPN (WireGuard/Tailscale) o un tunnel privato.
+> Lo stato delle analisi è in RAM (max 8 foto): un solo processo uvicorn, niente repliche.
+
+### 1. Pacchetti di sistema
+
+```bash
+sudo apt update && sudo apt install -y \
+  python3-venv python3-pip git nginx \
+  libgl1 libglib2.0-0 curl
+# Node 20 per la build del frontend (solo in fase di deploy)
+curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+sudo apt install -y nodejs
+```
+
+### 2. Utente dedicato e codice
+
+```bash
+sudo useradd -r -m -d /opt/gridfinity -s /usr/sbin/nologin gridfinity
+# repo privato: usare un deploy key o un fine-grained token in sola lettura
+sudo -u gridfinity git clone git@github.com:giuseppelupo1979/gridfinity-photo.git /opt/gridfinity/app
+cd /opt/gridfinity/app
+sudo -u gridfinity python3 -m venv .venv
+sudo -u gridfinity .venv/bin/pip install -r requirements.txt
+cd frontend && sudo -u gridfinity npm install && sudo -u gridfinity npm run build && cd ..
+sudo -u gridfinity .venv/bin/pytest -q   # 13 test, tutti verdi prima di andare avanti
+```
+
+### 3. Servizio systemd
+
+`/etc/systemd/system/gridfinity.service`:
+
+```ini
+[Unit]
+Description=Gridfinity Photo Generator
+After=network.target
+
+[Service]
+User=gridfinity
+WorkingDirectory=/opt/gridfinity/app
+ExecStart=/opt/gridfinity/app/.venv/bin/uvicorn backend.app.main:app \
+  --host 127.0.0.1 --port 8000 --proxy-headers
+Restart=on-failure
+RestartSec=3
+# hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/gridfinity/app/jobs
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now gridfinity
+systemctl status gridfinity        # deve essere active (running)
+curl -s http://127.0.0.1:8000/api/health   # {"status":"ok"}
+```
+
+### 4. nginx come reverse proxy con Basic Auth
+
+```bash
+sudo apt install -y apache2-utils
+sudo htpasswd -c /etc/nginx/.htpasswd_gridfinity mioutente
+```
+
+`/etc/nginx/sites-available/gridfinity`:
+
+```nginx
+server {
+    listen 80;
+    server_name gridfinity.example.com;
+
+    # le foto degli smartphone superano facilmente i 10 MB
+    client_max_body_size 30m;
+
+    auth_basic "Gridfinity";
+    auth_basic_user_file /etc/nginx/.htpasswd_gridfinity;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # l'analisi di una foto grande può richiedere 10-20 s
+        proxy_read_timeout 120s;
+    }
+}
+```
+
+```bash
+sudo ln -s /etc/nginx/sites-available/gridfinity /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+### 5. TLS e firewall
+
+```bash
+sudo apt install -y certbot python3-certbot-nginx
+sudo certbot --nginx -d gridfinity.example.com
+sudo ufw allow OpenSSH
+sudo ufw allow "Nginx Full"
+sudo ufw enable
+```
+
+### 6. Aggiornamenti
+
+```bash
+cd /opt/gridfinity/app
+sudo -u gridfinity git pull
+sudo -u gridfinity .venv/bin/pip install -r requirements.txt
+cd frontend && sudo -u gridfinity npm install && sudo -u gridfinity npm run build && cd ..
+sudo -u gridfinity .venv/bin/pytest -q
+sudo systemctl restart gridfinity
+```
+
+### Alternativa: Docker sul server
+
+```bash
+docker compose up --build -d
+```
+
+e nginx che fa proxy verso `127.0.0.1:8000` come sopra. La pulizia di `jobs/` resta
+automatica (24 h); il volume la rende persistente tra i riavvii.
+
+---
+
+## Test e calibrazione
+
+```bash
+.venv/bin/pytest -q      # 13 test
+```
+
+La suite crea un A4 sintetico con rettangolo 80×40 mm e verifica: dimensioni frontali e
+in prospettiva, parallasse, **non-specchiatura** delle sagome asimmetriche, validazione
+angoli, EXIF in entrambi gli orientamenti, tenuta watertight di ogni feature geometrica,
+profondità tasca, pavimento con base lite, footprint dell'etichetta, stacking lip e
+round-trip 3MF.
+
+**Calibrazione sul campo**: ritaglia o stampa un rettangolo **100 × 50 mm**, fotografalo
+con la procedura normale e verifica che l'app riporti le stesse misure. Errore > 1 mm →
+aumenta la distanza di scatto, controlla che tutto il foglio sia nel frame e ripeti.
+
+---
+
+## Limiti noti
+
+- L'altezza dell'oggetto **non** si ricava dalla foto: va misurata (serve solo per la
+  correzione di parallasse).
+- Oggetti bianchi su foglio bianco, trasparenti o con ombre nette richiedono il
+  pennello di correzione.
+- Stato analisi in RAM (max 8 foto): riavviare il servizio invalida gli `analysis_id`
+  in corso (i job già generati restano su disco fino alla pulizia delle 24 h).
+- Il testo inciso usa il font di default di Pillow: niente scelta del font.
+- Un solo worker uvicorn: lo stato in RAM non è condivisibile tra processi.

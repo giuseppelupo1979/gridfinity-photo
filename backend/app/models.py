@@ -1,0 +1,75 @@
+from typing import Literal
+from pydantic import BaseModel, Field, model_validator
+
+Point = tuple[float, float]
+
+
+class AnalyzeOptions(BaseModel):
+    corners: list[Point] | None = Field(None, min_length=4, max_length=4)
+    distance_mm: float = Field(600, ge=100, le=5000)
+    object_height_mm: float = Field(0, ge=0, le=500)
+    parallax_enabled: bool = True
+    shadow_sensitivity: float = Field(0.5, ge=0, le=1)
+    simplify_mm: float = Field(0.3, ge=0, le=3)
+    smooth: bool = False
+    shape_mode: Literal["raw", "hull", "min-rect", "rounded-rect", "symmetrised"] = "raw"
+    corner_radius_mm: float = Field(3, ge=0, le=30)
+
+
+class BinParams(BaseModel):
+    grid_x: int = Field(1, ge=1, le=12)
+    grid_y: int = Field(1, ge=1, le=12)
+    height_z: int = Field(3, ge=1, le=20)
+    clearance_mm: float = Field(0.5, ge=0, le=3)
+    top_extra_mm: float = Field(0, ge=0, le=10)
+    cavity_count: int = Field(1, ge=1, le=6)
+    pocket_depth_mm: float | None = Field(None, ge=1, le=130)
+    floor_z_mm: float = Field(5.95, ge=5.95)
+    rim_chamfer_mm: float = Field(1.2, ge=0, le=4)
+    magnets: bool = True
+    screws: bool = False
+    magnet_chamfer: bool = False
+    stacking_lip: bool = False
+    lite_base: bool = False
+    rest_pads: Literal["none", "corners", "perimeter", "rib"] = "none"
+    pad_size_mm: float = Field(12, ge=2, le=50)
+    pad_height_mm: float = Field(4, ge=0, le=30)
+    finger_scallops: Literal["none", "long", "short", "both"] = "none"
+    scallop_radius_mm: float = Field(18, ge=2, le=60)
+    scallop_depth_mm: float = Field(8, ge=0, le=100)
+    scallop_width_mm: float = Field(30, ge=5, le=150)
+    through_hole_mm: float = Field(0, ge=0, le=50)
+    label_tab: Literal["none", "left", "right", "full"] = "none"
+    label_height_mm: float = Field(8, ge=2, le=30)
+    label_depth_mm: float = Field(2, ge=0.5, le=8)
+    embossed_text: str = Field("", max_length=40)
+    text_depth_mm: float = Field(0.6, ge=0.2, le=2)
+    filename_prefix: str = Field("gridfinity_photo", pattern=r"^[A-Za-z0-9_.-]+$")
+
+    @model_validator(mode="after")
+    def dimensions(self):
+        if self.floor_z_mm >= self.height_z * 7:
+            raise ValueError("Il pavimento della tasca deve essere sotto la sommità.")
+        return self
+
+
+class GenerateRequest(BaseModel):
+    outline_mm: list[Point]
+    params: BinParams
+
+
+class MaskEdit(BaseModel):
+    x_mm: float
+    y_mm: float
+    radius_mm: float = Field(3, gt=0, le=30)
+    mode: Literal["add", "erase"]
+
+
+class RefineRequest(BaseModel):
+    analysis_id: str
+    edits: list[MaskEdit]
+    simplify_mm: float = Field(0.3, ge=0, le=3)
+
+
+class RecipeImport(BaseModel):
+    recipe_json: dict
