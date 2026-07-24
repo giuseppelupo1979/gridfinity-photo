@@ -56,7 +56,12 @@ function OrbitRing({covered, sectors = SECTORS}: {covered: number[]; sectors?: n
   );
 }
 
-async function videoBlob(video: HTMLVideoElement, maxLongSide: number, quality: number) {
+function canvasBlob(canvas: HTMLCanvasElement, quality: number) {
+  return new Promise<Blob | null>(
+    resolve => canvas.toBlob(resolve, "image/jpeg", quality));
+}
+
+function freezeVideoFrame(video: HTMLVideoElement, maxLongSide = 1920) {
   const scale = Math.min(1, maxLongSide / Math.max(video.videoWidth, video.videoHeight));
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
@@ -64,10 +69,31 @@ async function videoBlob(video: HTMLVideoElement, maxLongSide: number, quality: 
   const context = canvas.getContext("2d");
   if (!context) throw new Error("canvas non disponibile");
   context.drawImage(video, 0, 0, canvas.width, canvas.height);
-  const blob = await new Promise<Blob | null>(
-    resolve => canvas.toBlob(resolve, "image/jpeg", quality));
-  if (!blob) throw new Error("anteprima non disponibile");
-  return blob;
+  return {
+    /** Valuta una copia leggera, ma conserva immutato il fotogramma originale. */
+    preview: async () => {
+      const previewScale = Math.min(1, 720 / Math.max(canvas.width, canvas.height));
+      const preview = document.createElement("canvas");
+      preview.width = Math.max(1, Math.round(canvas.width * previewScale));
+      preview.height = Math.max(1, Math.round(canvas.height * previewScale));
+      const previewContext = preview.getContext("2d");
+      if (!previewContext) throw new Error("anteprima non disponibile");
+      previewContext.drawImage(canvas, 0, 0, preview.width, preview.height);
+      const blob = await canvasBlob(preview, 0.72);
+      if (!blob) throw new Error("anteprima non disponibile");
+      return blob;
+    },
+    /** Se la guida accetta l'anteprima, invia esattamente lo stesso istante. */
+    photo: async () => {
+      const blob = await canvasBlob(canvas, 0.92);
+      if (!blob) throw new Error("fotogramma non disponibile");
+      return blob;
+    },
+  };
+}
+
+async function videoBlob(video: HTMLVideoElement, maxLongSide: number) {
+  return freezeVideoFrame(video, maxLongSide).photo();
 }
 
 export default function MobileScan() {
@@ -82,8 +108,8 @@ export default function MobileScan() {
   const [ruler, setRuler] = useState("100");
   const [guide, setGuide] = useState(true);
   const [assisted, setAssisted] = useState(() => cameraCapability().mode === "live");
+  const [continuous, setContinuous] = useState(true);
   const [liveGuide, setLiveGuide] = useState<GuideResult | null>(null);
-  const [readyFrames, setReadyFrames] = useState(0);
   const [sensorStatus, setSensorStatus] = useState<SensorStatus>("idle");
   const [sensors, setSensors] = useState<SensorReading>(emptySensors);
   const [compassCalibrated, setCompassCalibrated] = useState(false);
@@ -92,7 +118,6 @@ export default function MobileScan() {
   const stream = useRef<MediaStream | null>(null);
   const guideBusy = useRef(false);
   const captureBusy = useRef(false);
-  const readyStreak = useRef(0);
   const wasGuideReady = useRef(false);
   const sensorsRef = useRef<SensorReading>(emptySensors);
   const compassOffset = useRef<number | null>(null);
@@ -142,9 +167,9 @@ export default function MobileScan() {
 
   useEffect(() => {
     if (phase !== "cattura" || !assisted || !token) return;
-    const timer = window.setInterval(() => inspectLiveFrame(), 850);
+    const timer = window.setInterval(() => inspectLiveFrame(), continuous ? 400 : 850);
     return () => window.clearInterval(timer);
-  }, [phase, assisted, token, sensorStatus]);
+  }, [phase, assisted, token, sensorStatus, continuous]);
 
   useEffect(() => {
     if (sensorStatus !== "active") return;
@@ -190,7 +215,7 @@ export default function MobileScan() {
       const rate = event.rotationRate;
       const rotationRate = rate
         ? Math.hypot(rate.alpha ?? 0, rate.beta ?? 0, rate.gamma ?? 0) : null;
-      const stable = rotationRate === null || rotationRate < 9;
+      const stable = rotationRate === null || rotationRate < 18;
       const next = {...sensorsRef.current, elevation, rotationRate, stable};
       sensorsRef.current = next; setSensors(next);
     };
@@ -237,7 +262,7 @@ export default function MobileScan() {
     try {
       await scanApi.setMatScale(id, token, parseFloat(ruler.replace(",", ".")));
       setPhase("cattura");
-      setMessage("Appoggia l'oggetto al centro del tappetino e scatta la prima foto.");
+      setMessage("Appoggia l’oggetto al centro e cammina lentamente: la scansione parte da sola.");
       setError(null);
     } catch (e) {
       const err = e as ScanApiError;
@@ -245,7 +270,7 @@ export default function MobileScan() {
     } finally { setBusy(false); }
   }
 
-  async function send(file: File | Blob) {
+  async function send(file: File | Blob, captureMode: "manual" | "continuous" = "manual") {
     if (!token) return;
     setBusy(true); captureBusy.current = true; setLastReasons([]);
     try {
@@ -253,14 +278,28 @@ export default function MobileScan() {
       // una decina di MB e il server la rifiuta. La focale va letta prima, perché
       // il ridimensionamento su canvas cancella l'EXIF.
       const shot = file instanceof File ? await prepareShot(file) : null;
-      const result = await scanApi.upload(id, token, shot?.blob ?? file, `${Date.now()}`,
-                                          shot?.focal35 ? {focal_35mm: shot.focal35} : {});
+      const result = await scanApi.upload(
+        id, token, shot?.blob ?? file, `${Date.now()}`,
+        {...(shot?.focal35 ? {focal_35mm: shot.focal35} : {}),
+         capture_mode: captureMode});
       setSession(result.session);
       setLastReasons(result.accepted ? result.warnings ?? [] : result.reasons);
       setMessage(result.accepted ? result.next_hint || "Scatto acquisito."
                                  : "Scatto non utilizzabile, rifallo.");
-      readyStreak.current = 0; setReadyFrames(0); setLiveGuide(null);
+      setLiveGuide(null);
+      wasGuideReady.current = false;
       if (result.accepted && navigator.vibrate) navigator.vibrate(40);
+      const acceptedCount = result.session.frames.filter(f => f.state === "accepted").length;
+      const complete = acceptedCount >= 16
+        || (acceptedCount >= 10 && result.session.coverage.coverage_score >= 0.8);
+      const nearlyFull = result.session.frames.length >= result.session.limits.max_frames - 1;
+      if (captureMode === "continuous" && (complete || nearlyFull)) {
+        setContinuous(false);
+        setMessage(complete
+          ? "Copertura sufficiente: scansione continua in pausa. Puoi ricostruire dal computer."
+          : "Limite di foto quasi raggiunto: controlla la copertura dal computer.");
+        if (navigator.vibrate) navigator.vibrate([60, 50, 120]);
+      }
     } catch (e) {
       const err = e as ScanApiError;
       setLastReasons([err.message || "Invio non riuscito."]);
@@ -276,8 +315,10 @@ export default function MobileScan() {
         || video.current.readyState < 2) return;
     guideBusy.current = true;
     try {
-      const blob = await videoBlob(video.current, 720, 0.72);
-      const result = await scanApi.guide(id, token, blob);
+      // Il candidato resta congelato mentre il server valuta l'anteprima: se è
+      // valido carichiamo proprio quel fotogramma, non uno scattato più tardi.
+      const frozen = freezeVideoFrame(video.current, continuous ? 1920 : 2400);
+      const result = await scanApi.guide(id, token, await frozen.preview());
       const sensor = sensorsRef.current;
       if (result.pose && sensor.heading !== null
           && (sensor.compassAccuracy === null || sensor.compassAccuracy <= 35)) {
@@ -286,23 +327,23 @@ export default function MobileScan() {
           ? observed : circularBlend(compassOffset.current, observed);
         setCompassCalibrated(true);
       }
-      const sensorStable = sensorStatus !== "active" || sensor.stable;
+      // Durante il giro continuo il controllo ottico della nitidezza è decisivo:
+      // il giroscopio blocca solo movimenti rapidi, non la camminata lenta.
+      const sensorStable = sensorStatus !== "active" || (continuous
+        ? sensor.rotationRate === null || sensor.rotationRate < 28
+        : sensor.stable);
       const ready = result.ready && sensorStable;
       setLiveGuide({...result, ready});
-      if (ready && !wasGuideReady.current && navigator.vibrate) navigator.vibrate(25);
+      if (continuous && ready && !wasGuideReady.current && navigator.vibrate) navigator.vibrate(25);
       wasGuideReady.current = ready;
       setMessage(!sensorStable
         ? "Rallenta il movimento e tieni fermo l’iPhone."
         : result.hint);
-      readyStreak.current = ready ? readyStreak.current + 1 : 0;
-      setReadyFrames(readyStreak.current);
-      if (readyStreak.current >= 3) {
-        readyStreak.current = 0; setReadyFrames(0);
-        await captureLive();
+      if (continuous && ready) {
+        await send(await frozen.photo(), "continuous");
       }
     } catch {
       // Un singolo controllo perso non deve interrompere la cattura.
-      readyStreak.current = 0; setReadyFrames(0);
       wasGuideReady.current = false;
     } finally { guideBusy.current = false; }
   }
@@ -319,9 +360,9 @@ export default function MobileScan() {
         // takePhoto può restituire il JPEG pieno da 48 MP: passa dalla stessa
         // riduzione e lettura EXIF usata dallo scatto manuale.
         await send(new File([photo], "scatto-assistito.jpg",
-                            {type: photo.type || "image/jpeg"}));
+                            {type: photo.type || "image/jpeg"}), "manual");
       } else {
-        await send(await videoBlob(video.current, 2400, 0.92));
+        await send(await videoBlob(video.current, 2400), "manual");
       }
     } catch {
       setLastReasons(["Scatto automatico non riuscito."]);
@@ -357,40 +398,46 @@ export default function MobileScan() {
   const poseElevationDelta = sensorTarget && liveGuide?.pose
     ? sensorTarget.elevation_deg - liveGuide.pose.elevation_deg : elevationDelta;
   const markersReady = liveGuide?.checks.markers?.ok ?? false;
-  const overlayMode = liveGuide?.ready
+  const motionTooFast = sensorStatus === "active" && (continuous
+    ? sensors.rotationRate !== null && sensors.rotationRate >= 28
+    : !sensors.stable);
+  const overlayMode = !continuous
+    ? "paused"
+    : liveGuide?.ready
     ? "ready"
-    : !sensors.stable
+    : motionTooFast
       ? "steady"
       : !markersReady
         ? "frame"
-        : poseHeadingDelta !== null && Math.abs(poseHeadingDelta) > 12
+        : poseHeadingDelta !== null && Math.abs(poseHeadingDelta) > 18
           ? poseHeadingDelta > 0 ? "right" : "left"
-          : poseElevationDelta !== null && Math.abs(poseElevationDelta) > 8
+          : poseElevationDelta !== null && Math.abs(poseElevationDelta) > 12
             ? poseElevationDelta > 0 ? "up" : "down"
             : "quality";
   const overlayContent = {
-    ready: {symbol: "✓", label: "Pronto: resta fermo"},
+    paused: {symbol: "Ⅱ", label: "Scansione in pausa"},
+    ready: {symbol: "✓", label: continuous ? "Fotogramma acquisito" : "Pronto: resta fermo"},
     steady: {symbol: "◎", label: "Rallenta e tieni fermo"},
     frame: {symbol: "⌗", label: "Inquadra tutto il tappetino"},
-    right: {symbol: "↻", label: `Gira a destra · ${Math.round(Math.abs(poseHeadingDelta ?? 0))}°`},
-    left: {symbol: "↺", label: `Gira a sinistra · ${Math.round(Math.abs(poseHeadingDelta ?? 0))}°`},
-    up: {symbol: "↑", label: `Alza il telefono · ${Math.round(Math.abs(poseElevationDelta ?? 0))}°`},
-    down: {symbol: "↓", label: `Abbassa il telefono · ${Math.round(Math.abs(poseElevationDelta ?? 0))}°`},
+    right: {symbol: "↻", label: "Continua lentamente verso destra"},
+    left: {symbol: "↺", label: "Continua lentamente verso sinistra"},
+    up: {symbol: "↑", label: "Continua il giro tenendo il telefono più alto"},
+    down: {symbol: "↓", label: "Continua il giro abbassando il telefono"},
     quality: {symbol: "◎", label: liveGuide?.hint || "Mantieni l’oggetto nel mirino"},
   }[overlayMode];
   const directionText = headingDelta === null
     ? "Inquadra il tappetino per calibrare la bussola."
-    : Math.abs(headingDelta) <= 12
+    : Math.abs(headingDelta) <= 18
       ? "Direzione corretta."
-      : `${headingDelta > 0 ? "Segui ↻" : "Segui ↺"} di circa `
-        + `${Math.round(Math.abs(headingDelta))}° attorno all’oggetto.`;
+      : `${headingDelta > 0 ? "Segui lentamente ↻" : "Segui lentamente ↺"}: `
+        + "la foto utile verrà scelta automaticamente.";
   const elevationText = elevationDelta === null
     ? "Elevazione in attesa."
-    : Math.abs(elevationDelta) <= 8
+    : Math.abs(elevationDelta) <= 12
       ? "Altezza corretta."
       : elevationDelta > 0
-        ? `Alza l’inquadratura di circa ${Math.round(Math.abs(elevationDelta))}°.`
-        : `Abbassa il telefono di circa ${Math.round(Math.abs(elevationDelta))}°.`;
+        ? "Alza gradualmente il telefono mentre continui il giro."
+        : "Abbassa gradualmente il telefono mentre continui il giro.";
 
   return (
     <main className="mscan">
@@ -430,11 +477,12 @@ export default function MobileScan() {
                   rettangolo tratteggiato. Non spostarlo più fino alla fine.</li>
                 <li><strong>Tutto il foglio nell'inquadratura</strong>, marker compresi:
                   ne serve almeno uno intero, ma due o più rendono la misura più stabile.</li>
-                <li><strong>Gira attorno all'oggetto</strong> spostandoti di circa un
-                  passo per volta, 8–16 foto in tutto. Non ruotare il tappetino: giri tu.</li>
-                <li><strong>Metà foto dall'alto</strong> (inclinato ~45°) e
-                  <strong> metà quasi a filo del tavolo</strong>: le foto basse sono le
-                  uniche che misurano l'altezza.</li>
+                <li>Premi <strong>Riprendi scansione continua</strong>, poi
+                  <strong> cammina lentamente</strong> attorno all’oggetto. Non fermarti
+                  per scattare: l’app sceglie da sola gli istanti migliori.</li>
+                <li>Fai un giro col telefono <strong>quasi a filo del tavolo</strong> e
+                  un secondo giro più in alto, inclinato di circa 45°. Le viste basse
+                  sono indispensabili per misurare l’altezza.</li>
                 <li>Una foto <strong>dall'alto a picco</strong> chiude la copertura.</li>
                 <li>Luce diffusa, niente ombre nette; tieni fermo il telefono e non
                   usare lo zoom.</li>
@@ -446,7 +494,7 @@ export default function MobileScan() {
             <div className="mcard massist">
               <div className="massisthead">
                 <div><strong>Scatto assistito</strong>
-                  <small>Controlla la foto e scatta automaticamente quando è pronta.</small>
+                  <small>Cammina lentamente: sceglie e salva da solo i fotogrammi migliori.</small>
                 </div>
                 <label className="mswitch">
                   <input type="checkbox" checked={assisted}
@@ -462,14 +510,24 @@ export default function MobileScan() {
                     <span className="mararrow" aria-hidden="true">{overlayContent.symbol}</span>
                     <strong>{overlayContent.label}</strong>
                     {overlayMode === "ready" &&
-                      <small>Scatto automatico {Math.min(3, readyFrames)}/3</small>}
+                      <small>Salvataggio automatico</small>}
                   </div>
                   <div className={`mlivestate ${liveGuide?.ready ? "ready" : ""}`}>
-                    {liveGuide?.ready
-                      ? `Fermo… ${Math.min(3, readyFrames)}/3`
-                      : "Cerca la posizione corretta"}
+                    {!continuous ? "In pausa"
+                      : liveGuide?.ready ? "Acquisizione automatica"
+                      : "Cammina lentamente attorno all’oggetto"}
                     </div>
                 </div>
+                <button className={`mbtn msweep ${continuous ? "active" : ""}`}
+                        disabled={busy}
+                        onClick={() => {
+                          setContinuous(value => !value);
+                          setMessage(continuous
+                            ? "Scansione continua in pausa."
+                            : "Cammina lentamente attorno all’oggetto: le foto vengono scelte da sole.");
+                        }}>
+                  {continuous ? "Ⅱ Pausa scansione continua" : "▶ Riprendi scansione continua"}
+                </button>
                 {sensorStatus !== "active" ? (
                   <div className="msensorinvite">
                     <p><strong>Guida con i sensori dell’iPhone</strong>
@@ -496,11 +554,11 @@ export default function MobileScan() {
                         <small>Movimento</small><b>{sensors.stable ? "Fermo" : "Rallenta"}</b>
                       </span>
                     </div>
-                    <p className={headingDelta !== null && Math.abs(headingDelta) <= 12 ? "ok" : ""}>
+                    <p className={headingDelta !== null && Math.abs(headingDelta) <= 18 ? "ok" : ""}>
                       <strong>{compassCalibrated ? "Direzione" : "Calibrazione"}</strong>
                       {directionText}
                     </p>
-                    <p className={elevationDelta !== null && Math.abs(elevationDelta) <= 8 ? "ok" : ""}>
+                    <p className={elevationDelta !== null && Math.abs(elevationDelta) <= 12 ? "ok" : ""}>
                       <strong>Altezza</strong>{elevationText}
                     </p>
                     {sensors.compassAccuracy !== null && sensors.compassAccuracy > 35 &&
@@ -546,7 +604,7 @@ export default function MobileScan() {
             <input ref={input} type="file" accept="image/*" capture="environment"
                    disabled={busy}
                    onChange={e => e.target.files?.[0] && send(e.target.files[0])}/>
-            <span>{busy ? "Invio…" : assisted ? "Scatta con la fotocamera di sistema"
+            <span>{busy ? "Invio…" : assisted ? "Scatto manuale alternativo"
                                              : "Scatta"}</span>
           </label>
 

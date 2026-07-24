@@ -350,12 +350,14 @@ Le stesse istruzioni che seguono sono ripetute sul telefono, sotto «Come scatta
 5. **Una foto dall'alto a picco** completa la copertura.
 6. **Luce diffusa**, niente ombre nette; telefono fermo e **senza zoom**.
 
-Quando il browser concede la fotocamera live, **Scatto assistito** controlla
-continuamente anteprime ridotte senza salvarle: marker visibili, nitidezza,
-esposizione e distanza dalle viste precedenti. Quando tutti i controlli restano
-verdi per tre campioni consecutivi, acquisisce automaticamente la foto definitiva
-e indica da dove scattare la prossima. Il pulsante «Scatta ora» resta sempre
-disponibile.
+Quando il browser concede la fotocamera live, **Scansione continua** controlla
+automaticamente il video mentre l'utente cammina lentamente attorno all'oggetto:
+marker visibili, nitidezza, esposizione e distanza dalle viste precedenti. Per
+ogni controllo viene congelato un fotogramma candidato; se il server lo approva,
+viene caricato **esattamente quello stesso istante**, senza obbligare l'utente a
+fermarsi o a raggiungere una coordinata precisa. L'app seleziona quindi da sola
+le 8–16 viste utili e si mette in pausa quando la copertura è sufficiente. Il
+pulsante per lo scatto manuale resta sempre disponibile.
 
 Su iPhone si può inoltre premere **«Attiva bussola e movimento»**. Safari chiede
 esplicitamente il permesso; una volta concesso, la prima posa ArUco calibra
@@ -365,10 +367,10 @@ telefono e se il giroscopio lo considera abbastanza fermo. Il movimento blocca
 lo scatto automatico, ma negare il permesso non impedisce la scansione.
 
 La guida compare anche **direttamente sopra l'anteprima video**: frecce grandi
-indicano in quale direzione girare e se alzare o abbassare il telefono. Quando
-posa, marker, luce, nitidezza e stabilità sono tutti corretti, l'overlay diventa
-verde, mostra una spunta, vibra brevemente e avvia il conto alla rovescia per lo
-scatto automatico.
+indicano soltanto il verso generale del giro e se alzare o abbassare gradualmente
+il telefono, senza mostrare un angolo esatto da inseguire. Quando posa, marker,
+luce e nitidezza sono corretti, l'overlay diventa verde, mostra una spunta, vibra
+brevemente e salva il candidato già congelato.
 
 La fotocamera live richiede un contesto sicuro (**HTTPS** o `localhost`). Su una
 pagina HTTP aperta dalla rete locale il browser mostra automaticamente la cattura

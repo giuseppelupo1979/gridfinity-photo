@@ -155,6 +155,9 @@ def test_missing_views_point_at_the_real_gap():
     gaps = [m.azimuth_deg for m in todo if m.reason == "Settore non inquadrato."]
     assert gaps and all(180 <= a <= 360 for a in gaps), f"settori indicati sbagliati: {gaps}"
     assert "Abbassa" in next_hint(poses)
+    sweep_hint = next_hint(poses + [(0, 15.0)])
+    assert "automaticamente" in sweep_hint and "°" not in sweep_hint, \
+        "la scansione continua non deve far inseguire una coordinata precisa"
 
 
 def test_largest_gap_handles_wraparound():

@@ -77,17 +77,18 @@ def missing_views(poses, sectors=AZIMUTH_SECTORS):
 
 
 def next_hint(poses, sectors=AZIMUTH_SECTORS):
-    """Istruzione in italiano per il telefono: una sola cosa da fare adesso."""
+    """Istruzione semplice per un giro continuo, senza coordinate da inseguire."""
     todo = missing_views(poses, sectors)
     if not todo:
         return "Copertura completa: puoi avviare la ricostruzione."
     first = todo[0]
     if "bassa" in first.reason:
-        return "Abbassa il telefono quasi al livello del tavolo e scatta: serve per l'altezza."
+        return ("Abbassa gradualmente il telefono quasi al livello del tavolo mentre cammini: "
+                "le viste utili verranno acquisite da sole.")
     if "stessa altezza" in first.reason:
-        return "Cambia altezza di ripresa e scatta di nuovo."
-    return (f"Spostati attorno all'oggetto verso i {first.azimuth_deg:.0f}° "
-            "e scatta da lì: quel lato non è ancora coperto.")
+        return "Continua il giro cambiando gradualmente l’altezza del telefono."
+    return ("Continua lentamente attorno all’oggetto: il prossimo lato utile "
+            "verrà acquisito automaticamente.")
 
 
 def height_uncertainty_mm(footprint_mm, min_elevation_deg):

@@ -137,6 +137,8 @@ header .credit strong{color:#172126;font-weight:700}
 .maroverlay small{font-size:10px;font-weight:700}
 .maroverlay.ready{background:#1a9a6261}
 .maroverlay.ready .mararrow{border-color:#d9ffeb;background:#218c5eeb;color:#fff;font-size:54px;animation:arready .38s ease-out both}
+.maroverlay.paused{background:#10191c80}
+.maroverlay.paused .mararrow{animation:none;background:#172126d9;font-size:38px}
 .maroverlay.steady .mararrow,.maroverlay.quality .mararrow{animation:none}
 .maroverlay.frame .mararrow{border-radius:14px}
 .maroverlay.up .mararrow,.maroverlay.down .mararrow{animation:arvertical .9s ease-in-out infinite}
@@ -149,6 +151,8 @@ header .credit strong{color:#172126;font-weight:700}
 .mchecks span{border:1px solid #d6d1c8;background:#fff;color:#777;border-radius:8px;padding:7px;font-size:11px}
 .mchecks span.ok{border-color:#9bcbb1;background:#edf8f2;color:#246b48;font-weight:700}
 .mmanual{min-height:44px;background:#fff;color:#ed684b;border:1px solid #ed684b;font-size:13px}
+.msweep{min-height:48px;background:#fff;color:#285d6d;border:1px solid #467f91;font-size:13px}
+.msweep.active{background:#285d6d;color:#fff;border-color:#285d6d}
 .msensorinvite{display:grid;gap:8px;border:1px solid #d7d1c7;background:#fff;border-radius:10px;padding:10px}
 .msensorinvite p{display:grid;gap:2px;font-size:11px;margin:0}
 .msensorinvite small{font-size:10px;color:#8a6a42;line-height:1.4}
