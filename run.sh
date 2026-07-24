@@ -9,5 +9,10 @@ cd frontend
 npm install
 npm run build
 cd "$ROOT"
-exec uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+# Di norma il server ascolta solo sul computer. Per la scansione col telefono serve
+# che sia raggiungibile dalla rete locale:
+#     GF_HOST=0.0.0.0 ./run.sh
+# Resta un'esposizione sulla rete, quindi non è il valore predefinito: usalo su reti
+# di cui ti fidi.
+exec uvicorn backend.app.main:app --host "${GF_HOST:-127.0.0.1}" --port "${GF_PORT:-8000}"
 

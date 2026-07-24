@@ -40,7 +40,7 @@ class CameraIntrinsics(BaseModel):
     cx: float
     cy: float
     dist: list[float] = []
-    source: Literal["estimated", "planar_refined", "fallback_fov"] = "fallback_fov"
+    source: Literal["exif", "exif_refined", "planar_refined", "fallback_fov"] = "fallback_fov"
     reduced_accuracy: bool = True
 
 
@@ -61,6 +61,7 @@ class ScanFrameMetadata(BaseModel):
     quality: ScanFrameQuality = ScanFrameQuality()
     pose: CameraPose | None = None
     mask_edits: list[dict] = []        # correzioni manuali in coordinate immagine
+    focal_35mm: float | None = None    # dall'EXIF, quando la fotocamera la scrive
     created_at: float = 0.0
 
 

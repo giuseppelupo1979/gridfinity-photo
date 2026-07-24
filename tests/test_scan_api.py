@@ -160,11 +160,71 @@ def test_mat_scale_from_ruler(client):
     assert bad.status_code == 422 and bad.json()["code"] == "print_scale_wrong"
 
 
-def test_qr_is_generated_locally_as_svg(client):
-    sid, token, _ = new_session(client)
-    r = client.get(f"/api/scan/qr/{sid}.svg", headers={"X-Scan-Token": token})
-    assert r.status_code == 200 and r.headers["content-type"] == "image/svg+xml"
-    assert r.text.lstrip().startswith("<?xml") and "<svg" in r.text
+def test_qr_travels_in_the_create_response_not_as_a_public_url(client):
+    """Un <img src> non può mandare l'header di autenticazione, e un endpoint QR
+    pubblico esporrebbe il token a chiunque conosca l'id della sessione."""
+    import base64
+    import cv2
+    import segno
+    _, _, body = new_session(client)
+    assert body["qr_svg"].startswith("data:image/svg+xml;base64,")
+    svg = base64.b64decode(body["qr_svg"].split(",", 1)[1]).decode()
+    assert svg.lstrip().startswith("<?xml") and "<svg" in svg
+
+    # un QR è una matrice di moduli, non contiene l'URL come testo: si verifica
+    # rasterizzando la stessa matrice e decodificandola davvero
+    qr = segno.make(body["mobile_url"], error="m")
+    matrix = np.array([[0 if bit else 255 for bit in row] for row in qr.matrix_iter(border=4)],
+                      np.uint8)
+    big = cv2.resize(matrix, None, fx=8, fy=8, interpolation=cv2.INTER_NEAREST)
+    decoded, _, _ = cv2.QRCodeDetector().detectAndDecode(big)
+    assert decoded == body["mobile_url"], "il QR non porta l'indirizzo della pagina mobile"
+    assert body["token"] in decoded.split("#", 1)[1], "il token deve stare nel fragment"
+
+
+def test_qr_points_at_an_address_the_phone_can_reach(client, monkeypatch):
+    """Col server aperto su localhost il QR conterrebbe «localhost», e il telefono
+    proverebbe a collegarsi a sé stesso: va sostituito l'indirizzo sulla LAN."""
+    monkeypatch.setattr(scan_api, "local_network_address", lambda: "192.168.1.50")
+    monkeypatch.setattr(scan_api, "accepts_connections", lambda *a, **k: True)
+    body = client.post("/api/scan/sessions", json={},
+                       headers={"host": "localhost:8000"}).json()
+    assert body["mobile_url"].startswith("http://192.168.1.50")
+    assert "localhost" not in body["mobile_url"] and "127.0.0.1" not in body["mobile_url"]
+    assert body["lan_unreachable"] is False
+
+
+def test_missing_lan_address_is_reported_not_hidden(client, monkeypatch):
+    monkeypatch.setattr(scan_api, "local_network_address", lambda: None)
+    body = client.post("/api/scan/sessions", json={},
+                       headers={"host": "localhost:8000"}).json()
+    assert body["lan_unreachable"] is True, \
+        "senza rete il QR non può funzionare: va detto invece di mostrarne uno inutile"
+
+
+def test_server_bound_only_to_localhost_is_reported(client, monkeypatch):
+    """Il caso che manda il telefono su «impossibile connettersi»: l'indirizzo di
+    rete esiste, ma uvicorn ascolta solo su 127.0.0.1."""
+    monkeypatch.setattr(scan_api, "local_network_address", lambda: "192.168.1.50")
+    monkeypatch.setattr(scan_api, "accepts_connections", lambda *a, **k: False)
+    body = client.post("/api/scan/sessions", json={},
+                       headers={"host": "localhost:8000"}).json()
+    assert body["lan_unreachable"] is True
+
+
+def test_public_hostname_is_left_alone(client, monkeypatch):
+    """Sul VPS l'indirizzo è già raggiungibile: non va toccato."""
+    monkeypatch.setattr(scan_api, "local_network_address", lambda: "192.168.1.50")
+    r = client.post("/api/scan/sessions", json={},
+                    headers={"host": "gridfinity.example.net"})
+    assert "gridfinity.example.net" in r.json()["mobile_url"]
+
+
+def test_scan_mat_pdf_is_served(client):
+    r = client.get("/api/scan/mat.pdf")
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "application/pdf"
+    assert r.content[:5] == b"%PDF-", "il tappetino servito non è un PDF valido"
 
 
 def test_unknown_session_is_404_not_500(client):

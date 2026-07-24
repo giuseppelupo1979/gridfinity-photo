@@ -44,12 +44,92 @@ async def create_session(req: ScanSessionCreate, request: Request):
         session, token = store().create(req.mat_mode, req.note)
     except ScanError as exc:
         return _fail(exc)
-    base = str(request.base_url).rstrip("/")
+    base, unreachable = lan_base_url(request)
+    mobile_url = f"{base}/?scan={session.id}#t={token}"   # token nel fragment: fuori dai log
     return {"session": store().public(session).model_dump(),
             "token": token,
-            # token nel fragment: non finisce nei log del server né nel Referer
-            "mobile_url": f"{base}/?scan={session.id}#t={token}",
+            "mobile_url": mobile_url,
+            # il telefono deve poter raggiungere questo indirizzo: se il server è
+            # in ascolto solo su localhost, nessun QR può funzionare
+            "lan_unreachable": unreachable,
+            # il QR viaggia qui dentro: un <img src> non può mandare l'header di
+            # autenticazione, e un endpoint pubblico esporrebbe il token
+            "qr_svg": _qr_data_url(mobile_url),
             "expires_at": session.expires_at}
+
+
+def lan_base_url(request: Request) -> tuple[str, bool]:
+    """Indirizzo che il telefono può davvero raggiungere.
+
+    Se il computer apre l'app su localhost, `base_url` è localhost: nel QR sarebbe
+    inutile, perché il telefono proverebbe a collegarsi a sé stesso. In quel caso si
+    sostituisce l'indirizzo della macchina sulla rete locale. Su un dominio pubblico
+    (il VPS) non serve: l'indirizzo è già raggiungibile.
+    """
+    base = str(request.base_url).rstrip("/")
+    host = request.url.hostname or ""
+    if host not in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+        return base, False
+    address = local_network_address()
+    if not address:
+        return base, True                      # niente rete: si avvisa l'utente
+    port = request.url.port or (443 if request.url.scheme == "https" else 80)
+    if not accepts_connections(address, port):
+        # l'indirizzo esiste ma il server non ci ascolta sopra: un QR lo manderebbe
+        # su un indirizzo che rifiuta la connessione, ed è l'errore che vede l'utente
+        return f"{request.url.scheme}://{address}:{port}", True
+    return f"{request.url.scheme}://{address}:{port}", False
+
+
+def accepts_connections(address: str, port: int, timeout=0.4) -> bool:
+    """Il server accetta connessioni su quell'indirizzo? Uvicorn parte in ascolto solo
+    su 127.0.0.1 se non gli si dice altro: senza questa prova mostreremmo un QR che
+    porta a «impossibile connettersi al server»."""
+    import socket
+    try:
+        with socket.create_connection((address, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def local_network_address() -> str | None:
+    """Indirizzo IPv4 della macchina sulla LAN.
+
+    La socket UDP non invia nulla: serve solo a farsi dire dal sistema quale
+    interfaccia userebbe per uscire, che è quella su cui il telefono ci trova.
+    """
+    import socket
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("192.0.2.1", 9))        # rete documentativa: non esiste traffico
+        address = probe.getsockname()[0]
+        return address if not address.startswith("127.") else None
+    except OSError:
+        return None
+    finally:
+        probe.close()
+
+
+@router.get("/mat.pdf")
+async def scan_mat_pdf():
+    """Tappetino da stampare. Servito dal backend così è a un clic dall'interfaccia."""
+    path = Path(__file__).resolve().parents[2] / "assets" / "scan_mat_a4.pdf"
+    if not path.exists():
+        return _fail(ScanError(404, "mat_missing", "Tappetino non generato.",
+                               "Esegui: .venv/bin/python -m backend.tools.make_scan_mat"))
+    return FileResponse(path, media_type="application/pdf",
+                        filename="tappetino_scansione_A4.pdf")
+
+
+def _qr_data_url(text: str) -> str:
+    """QR generato dal server, senza CDN né librerie nel bundle."""
+    import base64 as _b64, io as _io
+    import segno
+    buf = _io.BytesIO()
+    segno.make(text, error="m").save(buf, kind="svg", scale=6, border=2,
+                                     dark="#172126", light="#ffffff")
+    return "data:image/svg+xml;base64," + _b64.b64encode(buf.getvalue()).decode()
 
 
 @router.get("/sessions/{sid}")
@@ -118,7 +198,8 @@ async def upload_frame(sid: str, image: UploadFile = File(...), meta: str = Form
         frame = store().add_frame(session, frame_id, data)
         # posa e qualità fuori dall'event loop: sono decine di millisecondi di CPU
         pose, quality = await run_in_threadpool(
-            _analyse, session, store().frames_dir(session.id) / frame.filename)
+            _analyse, session, store().frames_dir(session.id) / frame.filename,
+            frame.focal_35mm)
         frame.pose = pose
         frame.quality = quality
         frame.state = "accepted" if pose and not quality.reasons else "rejected"
@@ -132,13 +213,13 @@ async def upload_frame(sid: str, image: UploadFile = File(...), meta: str = Form
         return _fail(exc)
 
 
-def _analyse(session, path):
+def _analyse(session, path, focal_35mm=None):
     import cv2
     import numpy as np
     image = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
     if image is None:
         raise ScanError(415, "invalid_image", "Immagine illeggibile.", "Riprova a scattare.")
-    return analyse_frame(image, session, store().limits)
+    return analyse_frame(image, session, store().limits, focal_35mm=focal_35mm)
 
 
 @router.get("/sessions/{sid}/frames")
@@ -280,18 +361,3 @@ async def download_scan(sid: str, extension: str, x_scan_token: str | None = Hea
         return _fail(exc)
 
 
-@router.get("/qr/{sid}.svg")
-async def qr_svg(sid: str, request: Request, x_scan_token: str | None = Header(None)):
-    """QR generato dal server: nessuna libreria QR nel bundle, nessuna CDN."""
-    import io as _io
-    import segno
-    try:
-        _auth(sid, x_scan_token)
-    except ScanError as exc:
-        return _fail(exc)
-    base = str(request.base_url).rstrip("/")
-    buf = _io.BytesIO()        # segno serializza l'SVG in byte, non in testo
-    segno.make(f"{base}/?scan={sid}#t={x_scan_token}", error="m").save(
-        buf, kind="svg", scale=6, border=2, dark="#172126", light="#ffffff")
-    return Response(buf.getvalue(), media_type="image/svg+xml",
-                    headers={"Cache-Control": "no-store"})

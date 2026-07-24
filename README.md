@@ -305,6 +305,89 @@ pulsante di adattamento descritto sopra.
 
 ---
 
+## Scansione 3D con lo smartphone
+
+Alternativa alla foto singola: il telefono scatta 8–16 foto girando attorno
+all'oggetto e il computer ne ricostruisce l'**ingombro 3D**, ricavando anche
+l'altezza senza calibro. Il flusso «foto singola» resta invariato e disponibile.
+
+### Preparazione
+
+1. Nella schermata di scansione premi **«Stampa il tappetino»** (oppure apri
+   `assets/scan_mat_a4.pdf`) e stampalo su A4 con **«Dimensioni effettive» /
+   100 %**, mai «adatta alla pagina».
+2. Avvia il server in modo che il telefono possa raggiungerlo sulla rete locale:
+
+   ```bash
+   GF_HOST=0.0.0.0 ./run.sh
+   ```
+
+   Senza questa variabile il server ascolta **solo sul computer** e nessun QR può
+   funzionare: il telefono riceve «impossibile connettersi al server». L'app se ne
+   accorge da sola (prova a connettersi al proprio indirizzo di rete) e lo dice,
+   invece di mostrare un QR che non porta da nessuna parte.
+3. Sul computer premi **«Scansione 3D con smartphone»** e inquadra il QR col
+   telefono collegato alla **stessa rete Wi‑Fi**. Non serve installare nulla:
+   il QR porta all'indirizzo di rete del computer, non a `localhost`.
+
+### Cattura
+
+Il telefono chiede prima di misurare col righello il segmento da 100 mm stampato
+sul tappetino: è l'unico modo di conoscere la scala di stampa (vedi *Limiti*).
+Poi si scatta girando attorno all'oggetto, appoggiato nella zona centrale. Dopo
+ogni foto l'app dice se è stata accettata, altrimenti perché no, e indica da dove
+scattare la prossima.
+
+Copertura consigliata: **8–16 foto**, almeno 8 settori attorno all'oggetto e
+**qualche foto quasi a filo del tavolo** — quelle basse sono le uniche che
+misurano davvero l'altezza.
+
+### Risultato
+
+Sul computer compaiono la galleria degli scatti (un clic esclude quello che non
+va), il pulsante **«Ricostruisci»**, poi misure, affidabilità e avvisi.
+**«Usa per il bin»** porta impronta e altezza nel generatore, che propone
+l'altezza Z adatta. La scansione si scarica in STL/GLB, il bin in STL/3MF.
+
+### Limiti da conoscere
+
+- **L'ingombro esce in eccesso**, tipicamente del 10–15 %: un visual hull è per
+  costruzione un sovra-insieme dell'oggetto. È la direzione sicura per una tasca,
+  ma tienine conto nel gioco.
+- **Rientranze e cavità nascoste non si vedono** e restano piene. Per una tasca
+  non è un problema: non sarebbero né stampabili né utili.
+- **L'altezza dipende dalle foto basse.** Misurato su un oggetto alto 30 mm:
+  38 mm ricostruiti stando solo a 30° di elevazione, 30 mm esatti scendendo a 8°.
+  L'app stima e **dichiara** la sovrastima invece di nasconderla.
+- **La scala di stampa non è verificabile dalle foto.** Un tappetino stampato al
+  94 % dà immagini perfettamente coerenti e falsa ogni misura del 6 % senza alcun
+  segnale: per questo la misura col righello è obbligatoria.
+- **Oggetto quasi bianco su carta bianca**: può non essere isolabile. L'app lo
+  dichiara invece di inventare una sagoma.
+
+### Sul server pubblico
+
+Sul VPS l'indirizzo del QR è già raggiungibile e l'HTTPS c'è. Va però esentata
+dalla Basic Auth la parte di scansione, altrimenti il telefono riceve 401 prima
+di arrivare all'app; quelle rotte si difendono col token di sessione:
+
+```
+gridfinity.giuseppelupo.net {
+	encode zstd gzip
+	import security_headers
+	@protetto not path /api/scan/*
+	basic_auth @protetto {
+		giuseppe <hash-bcrypt>
+	}
+	request_body { max_size 30MB }
+	reverse_proxy gridfinity:8000 {
+		transport http { read_timeout 300s }
+	}
+}
+```
+
+---
+
 ## Requisiti
 
 | Componente | Versione |

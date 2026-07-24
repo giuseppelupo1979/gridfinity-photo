@@ -17,21 +17,21 @@
 <rect x="70.0000" y="-13.0000" width="4.3333" height="4.3333" fill="#000"/><rect x="74.3333" y="-13.0000" width="4.3333" height="4.3333" fill="#000"/><rect x="78.6667" y="-13.0000" width="4.3333" height="4.3333" fill="#000"/><rect x="83.0000" y="-13.0000" width="4.3333" height="4.3333" fill="#000"/><rect x="87.3333" y="-13.0000" width="4.3333" height="4.3333" fill="#000"/><rect x="91.6667" y="-13.0000" width="4.3333" height="4.3333" fill="#000"/><rect x="70.0000" y="-8.6667" width="4.3333" height="4.3333" fill="#000"/><rect x="83.0000" y="-8.6667" width="4.3333" height="4.3333" fill="#000"/><rect x="87.3333" y="-8.6667" width="4.3333" height="4.3333" fill="#000"/><rect x="91.6667" y="-8.6667" width="4.3333" height="4.3333" fill="#000"/><rect x="70.0000" y="-4.3333" width="4.3333" height="4.3333" fill="#000"/><rect x="74.3333" y="-4.3333" width="4.3333" height="4.3333" fill="#000"/><rect x="83.0000" y="-4.3333" width="4.3333" height="4.3333" fill="#000"/><rect x="87.3333" y="-4.3333" width="4.3333" height="4.3333" fill="#000"/><rect x="91.6667" y="-4.3333" width="4.3333" height="4.3333" fill="#000"/><rect x="70.0000" y="-0.0000" width="4.3333" height="4.3333" fill="#000"/><rect x="91.6667" y="-0.0000" width="4.3333" height="4.3333" fill="#000"/><rect x="70.0000" y="4.3333" width="4.3333" height="4.3333" fill="#000"/><rect x="74.3333" y="4.3333" width="4.3333" height="4.3333" fill="#000"/><rect x="78.6667" y="4.3333" width="4.3333" height="4.3333" fill="#000"/><rect x="87.3333" y="4.3333" width="4.3333" height="4.3333" fill="#000"/><rect x="91.6667" y="4.3333" width="4.3333" height="4.3333" fill="#000"/><rect x="70.0000" y="8.6667" width="4.3333" height="4.3333" fill="#000"/><rect x="74.3333" y="8.6667" width="4.3333" height="4.3333" fill="#000"/><rect x="78.6667" y="8.6667" width="4.3333" height="4.3333" fill="#000"/><rect x="83.0000" y="8.6667" width="4.3333" height="4.3333" fill="#000"/><rect x="87.3333" y="8.6667" width="4.3333" height="4.3333" fill="#000"/><rect x="91.6667" y="8.6667" width="4.3333" height="4.3333" fill="#000"/>
 <text x="83.00" y="15.00" font-family="Helvetica,Arial" font-size="3" text-anchor="middle" fill="#888">7</text>
 <rect x="-60.0" y="-75.0" width="120.0" height="150.0" fill="none" stroke="#c8c8c8" stroke-width="0.4" stroke-dasharray="3 2"/>
-<text x="0" y="-2" font-family="Helvetica,Arial" font-size="5" text-anchor="middle" fill="#c0c0c0">appoggia qui l'oggetto</text>
-<line x1="-50.0" y1="128.7" x2="50.0" y2="128.7" stroke="#000" stroke-width="0.5"/>
-<line x1="-50.0" y1="128.7" x2="-50.0" y2="126.1" stroke="#000" stroke-width="0.4"/>
-<line x1="-40.0" y1="128.7" x2="-40.0" y2="127.29999999999998" stroke="#000" stroke-width="0.4"/>
-<line x1="-30.0" y1="128.7" x2="-30.0" y2="127.29999999999998" stroke="#000" stroke-width="0.4"/>
-<line x1="-20.0" y1="128.7" x2="-20.0" y2="127.29999999999998" stroke="#000" stroke-width="0.4"/>
-<line x1="-10.0" y1="128.7" x2="-10.0" y2="127.29999999999998" stroke="#000" stroke-width="0.4"/>
-<line x1="0.0" y1="128.7" x2="0.0" y2="126.1" stroke="#000" stroke-width="0.4"/>
-<line x1="10.0" y1="128.7" x2="10.0" y2="127.29999999999998" stroke="#000" stroke-width="0.4"/>
-<line x1="20.0" y1="128.7" x2="20.0" y2="127.29999999999998" stroke="#000" stroke-width="0.4"/>
-<line x1="30.0" y1="128.7" x2="30.0" y2="127.29999999999998" stroke="#000" stroke-width="0.4"/>
-<line x1="40.0" y1="128.7" x2="40.0" y2="127.29999999999998" stroke="#000" stroke-width="0.4"/>
-<line x1="50.0" y1="128.7" x2="50.0" y2="126.1" stroke="#000" stroke-width="0.4"/>
-<text x="-50.0" y="133.2" font-family="Helvetica,Arial" font-size="3.4" text-anchor="middle" fill="#000">0</text>
-<text x="50.0" y="133.2" font-family="Helvetica,Arial" font-size="3.4" text-anchor="middle" fill="#000">100 mm</text>
-<text x="0" y="135.5" font-family="Helvetica,Arial" font-size="4.2" text-anchor="middle" font-weight="bold" fill="#000">STAMPA AL 100% — NON ADATTARE ALLA PAGINA</text>
-<text x="0" y="139.5" font-family="Helvetica,Arial" font-size="3.2" text-anchor="middle" fill="#666">Gridfinity Photo · tappetino di scansione gfscan-a4-v1 · verifica che il segmento misuri 100 mm col righello</text>
+<text x="0" y="-80.00" font-family="Helvetica,Arial" font-size="4.4" text-anchor="middle" fill="#c0c0c0">appoggia qui l'oggetto</text>
+<line x1="-50.0" y1="88.0" x2="50.0" y2="88.0" stroke="#000" stroke-width="0.5"/>
+<line x1="-50.0" y1="88.0" x2="-50.0" y2="85.4" stroke="#000" stroke-width="0.4"/>
+<line x1="-40.0" y1="88.0" x2="-40.0" y2="86.6" stroke="#000" stroke-width="0.4"/>
+<line x1="-30.0" y1="88.0" x2="-30.0" y2="86.6" stroke="#000" stroke-width="0.4"/>
+<line x1="-20.0" y1="88.0" x2="-20.0" y2="86.6" stroke="#000" stroke-width="0.4"/>
+<line x1="-10.0" y1="88.0" x2="-10.0" y2="86.6" stroke="#000" stroke-width="0.4"/>
+<line x1="0.0" y1="88.0" x2="0.0" y2="85.4" stroke="#000" stroke-width="0.4"/>
+<line x1="10.0" y1="88.0" x2="10.0" y2="86.6" stroke="#000" stroke-width="0.4"/>
+<line x1="20.0" y1="88.0" x2="20.0" y2="86.6" stroke="#000" stroke-width="0.4"/>
+<line x1="30.0" y1="88.0" x2="30.0" y2="86.6" stroke="#000" stroke-width="0.4"/>
+<line x1="40.0" y1="88.0" x2="40.0" y2="86.6" stroke="#000" stroke-width="0.4"/>
+<line x1="50.0" y1="88.0" x2="50.0" y2="85.4" stroke="#000" stroke-width="0.4"/>
+<text x="-50.0" y="92.6" font-family="Helvetica,Arial" font-size="3.4" text-anchor="middle" fill="#000">0</text>
+<text x="50.0" y="92.6" font-family="Helvetica,Arial" font-size="3.4" text-anchor="middle" fill="#000">100 mm</text>
+<text x="0" y="-104.00" font-family="Helvetica,Arial" font-size="4.6" text-anchor="middle" font-weight="bold" fill="#000">STAMPA AL 100% - NON ADATTARE ALLA PAGINA</text>
+<text x="0" y="104.00" font-family="Helvetica,Arial" font-size="3.2" text-anchor="middle" fill="#8a8a8a">Gridfinity Photo · gfscan-a4-v1 · il segmento deve misurare 100 mm</text>
 </svg>

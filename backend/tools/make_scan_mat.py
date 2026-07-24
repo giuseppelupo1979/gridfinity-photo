@@ -22,6 +22,16 @@ RULER_MM = 100.0                       # segmento di verifica stampa
 DICT_NAME = "DICT_4X4_50"
 MAT_ID = "gfscan-a4-v1"
 
+# Il foglio si divide in fasce orizzontali che non devono mai toccarsi. Prima erano
+# implicite e il righello finiva sopra il marker centrale, con i testi sovrapposti
+# a entrambi: qui sono esplicite e verificate da un test.
+MARKER_HALF = MARKER_MM / 2
+MARKER_BAND = PAGE_H / 2 - MARGIN_MM - MARKER_MM       # 113.5: bordo interno dei marker
+RULER_Y = -88.0                                        # fascia libera fra zona e marker bassi
+CREDIT_Y = -104.0
+WARNING_Y = 104.0                                      # fascia libera sopra la zona
+ZONE_LABEL_Y = 80.0
+
 ROOT = Path(__file__).resolve().parents[2]
 ASSETS = ROOT / "assets"
 
@@ -62,8 +72,8 @@ def mat_spec():
         "axes": "origine al centro del foglio, X a destra, Y in alto, Z in alto",
         "object_zone_mm": {"width": ZONE_W, "height": ZONE_H, "center_mm": [0.0, 0.0]},
         "ruler": {"length_mm": RULER_MM,
-                  "from_mm": [-RULER_MM / 2, -PAGE_H / 2 + MARGIN_MM * 2.2],
-                  "to_mm": [RULER_MM / 2, -PAGE_H / 2 + MARGIN_MM * 2.2]},
+                  "from_mm": [-RULER_MM / 2, RULER_Y],
+                  "to_mm": [RULER_MM / 2, RULER_Y]},
         "markers": [dict(m, corners_mm=corners_of(m["center_mm"])) for m in markers],
     }
 
@@ -103,25 +113,29 @@ def build_svg(spec):
     p.append(f'<rect x="{-z["width"]/2}" y="{-z["height"]/2}" width="{z["width"]}" '
              f'height="{z["height"]}" fill="none" stroke="#c8c8c8" stroke-width="0.4" '
              'stroke-dasharray="3 2"/>')
-    p.append('<text x="0" y="-2" font-family="Helvetica,Arial" font-size="5" '
+    # etichetta della zona: appena SOPRA il rettangolo, non dentro, o finirebbe
+    # sotto l'oggetto e potrebbe essere scambiata per parte di esso
+    p.append(f'<text x="0" y="{-ZONE_LABEL_Y:.2f}" font-family="Helvetica,Arial" font-size="4.4" '
              'text-anchor="middle" fill="#c0c0c0">appoggia qui l\'oggetto</text>')
-    r = spec["ruler"]; ry = -r["from_mm"][1]
+
+    r = spec["ruler"]; ry = -r["from_mm"][1]                 # mm del tappetino -> y SVG
     p.append(f'<line x1="{r["from_mm"][0]}" y1="{ry}" x2="{r["to_mm"][0]}" y2="{ry}" '
              'stroke="#000" stroke-width="0.5"/>')
-    for i in range(11):                                     # tacche ogni 10 mm
+    for i in range(11):                                     # tacche ogni 10 mm, verso l'alto
         x = r["from_mm"][0] + i * RULER_MM / 10
         h = 2.6 if i % 5 == 0 else 1.4
         p.append(f'<line x1="{x}" y1="{ry}" x2="{x}" y2="{ry-h}" stroke="#000" stroke-width="0.4"/>')
-    for x, label in ((r["from_mm"][0], "0"), (r["to_mm"][0], "100 mm")):
-        p.append(f'<text x="{x}" y="{ry+4.5}" font-family="Helvetica,Arial" font-size="3.4" '
-                 f'text-anchor="middle" fill="#000">{label}</text>')
-    p.append(f'<text x="0" y="{PAGE_H/2-MARGIN_MM-4}" font-family="Helvetica,Arial" '
-             'font-size="4.2" text-anchor="middle" font-weight="bold" fill="#000">'
-             'STAMPA AL 100% — NON ADATTARE ALLA PAGINA</text>')
-    p.append(f'<text x="0" y="{PAGE_H/2-MARGIN_MM}" font-family="Helvetica,Arial" '
-             'font-size="3.2" text-anchor="middle" fill="#666">'
-             f'Gridfinity Photo · tappetino di scansione {MAT_ID} · '
-             'verifica che il segmento misuri 100 mm col righello</text>')
+    for x, label, anchor in ((r["from_mm"][0], "0", "middle"),
+                             (r["to_mm"][0], "100 mm", "middle")):
+        p.append(f'<text x="{x}" y="{ry+4.6}" font-family="Helvetica,Arial" font-size="3.4" '
+                 f'text-anchor="{anchor}" fill="#000">{label}</text>')
+
+    p.append(f'<text x="0" y="{-WARNING_Y:.2f}" font-family="Helvetica,Arial" '
+             'font-size="4.6" text-anchor="middle" font-weight="bold" fill="#000">'
+             'STAMPA AL 100% - NON ADATTARE ALLA PAGINA</text>')
+    p.append(f'<text x="0" y="{-CREDIT_Y:.2f}" font-family="Helvetica,Arial" '
+             'font-size="3.2" text-anchor="middle" fill="#8a8a8a">'
+             f'Gridfinity Photo · {MAT_ID} · il segmento deve misurare 100 mm</text>')
     p.append("</svg>")
     return "\n".join(p)
 
@@ -153,7 +167,10 @@ def svg_to_pdf(svg: str) -> bytes:
         x, y, size, colour, txt = m.groups()
         g = int(colour[0] * 2 if len(colour) == 3 else colour[:2], 16) / 255
         width = len(txt) * float(size) * 0.5                 # centratura approssimata
-        esc = txt.replace("\\", r"\\").replace("(", r"\(").replace(")", r"\)")
+        # il font standard del PDF è latin-1: fuori tabella uscirebbe un "?"
+        esc = (txt.replace("\\", r"\\").replace("(", r"\(").replace(")", r"\)")
+                  .replace("\u2014", "-").replace("\u2013", "-")
+                  .replace("\u2019", "'").replace("\u00b7", "\xb7"))
         ops.append(f"BT /F1 {float(size)*k:.2f} Tf {g:.2f} {g:.2f} {g:.2f} rg "
                    f"{X(float(x)-width/2):.3f} {Y(y):.3f} Td ({esc}) Tj ET")
     ops.append("Q")

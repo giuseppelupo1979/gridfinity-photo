@@ -44,3 +44,75 @@ header .credit strong{color:#172126;font-weight:700}
 /* su schermi stretti sparisce solo il prefisso: il nome resta sempre leggibile */
 @media(max-width:640px){header{padding:0 16px}header .meta{gap:9px}header .credit em{display:none}header i{padding:6px 9px;letter-spacing:.08em}}
 @media(max-width:420px){header i{display:none}}
+
+/* ---------------- scansione 3D: pannello desktop ---------------- */
+.scanstart{width:100%;margin-top:8px;border:1px solid #aaa69d;background:#fff;border-radius:9px;padding:11px 12px;font-size:12px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:4px}
+.scanstart:hover{border-color:#ed684b;color:#ed684b}
+.scanpanel{position:absolute;inset:24px;z-index:30;background:#f7f5f0;border:1px solid #cbc6bc;border-radius:18px;display:flex;flex-direction:column;overflow:auto;box-shadow:0 18px 50px #0002}
+.scanhead{display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid #ded9d0}
+.scanhead h2{margin:0;font-size:12px;letter-spacing:.1em;display:flex;align-items:center}
+.scanclose{border:1px solid #aaa69d;background:#fff;border-radius:8px;padding:7px 12px;font-size:12px;cursor:pointer}
+.scangrid{display:grid;grid-template-columns:auto 1fr;gap:22px;padding:20px}
+.scanqr{display:grid;gap:9px;justify-items:center}
+.scanqr img{width:186px;height:186px;border:1px solid #ded9d0;border-radius:12px;background:#fff}
+.scanurl{display:grid;gap:6px;justify-items:center;max-width:220px}
+.scanurl code{font-size:10px;color:#687175;word-break:break-all;text-align:center}
+.scanurl button{border:1px solid #aaa69d;background:#fff;border-radius:7px;padding:6px 10px;font-size:11px;cursor:pointer}
+.scanok{color:#2e7d55;font-size:12px;font-weight:700}
+.scanwait{color:#8a8f8c;font-size:12px}
+.scanmetrics{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.scanmetrics div{background:#fff;border:1px solid #dcd7ce;border-radius:9px;padding:9px;display:grid}
+.scanmetrics small{color:#777;font-size:10px}
+.scanmetrics b{font-size:16px}
+.scanhint{margin:12px 0 0;font-size:12px;color:#172126;background:#fff5ef;border-left:3px solid #ed684b;padding:9px 11px;border-radius:0 8px 8px 0}
+.scanresult{margin:14px 0 0;display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.scanresult div{background:#fff;border:1px solid #dcd7ce;border-radius:9px;padding:9px}
+.scanresult dt{font-size:10px;color:#777}
+.scanresult dd{margin:0;font-size:14px;font-weight:700}
+.scanwarn{margin:12px 0 0;padding-left:18px;font-size:11px;color:#7a6a3f;display:grid;gap:4px}
+.scangallery{display:flex;gap:8px;overflow-x:auto;padding:0 20px 14px}
+.scanthumb{flex:none;width:104px;border:2px solid #4caf7d;border-radius:9px;padding:0;background:#fff;cursor:pointer;overflow:hidden;display:grid}
+.scanthumb.rejected{border-color:#c0392b;opacity:.6}
+.scanthumb.excluded{border-color:#b5b1a9;opacity:.42}
+.scanthumb img{width:100%;height:74px;object-fit:cover;display:block;background:#eee}
+.scanthumb span{font-size:10px;padding:3px;color:#687175}
+.scanfoot{margin-top:auto;border-top:1px solid #ded9d0;padding:12px 20px;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.scanfoot p{font-size:12px;color:#61696b;flex:1;min-width:190px}
+.scanfoot div{display:flex;gap:8px}
+.scanfoot button{border:1px solid #aaa69d;background:#fff;border-radius:8px;padding:9px 12px;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap}
+.scanfoot button.primary{background:#ed684b;border-color:#ed684b;color:#fff}
+.scanfoot button:disabled{opacity:.45;cursor:default}
+
+/* ---------------- scansione 3D: pagina del telefono ---------------- */
+.mscan{max-width:520px;margin:0 auto;padding:14px;display:grid;gap:12px}
+.mhead{display:flex;align-items:center;gap:11px}
+.mhead b{background:#ed684b;color:#fff;border-radius:10px;padding:11px 9px;font-size:14px}
+.mhead span{display:grid;font-weight:700}
+.mhead small{color:#6e7475;font-size:11px;font-weight:400}
+.mcard{background:#f7f5f0;border:1px solid #ded9d0;border-radius:14px;padding:16px}
+.mcard h1{font-size:17px;margin:0 0 8px}
+.mcard p{margin:0 0 8px;font-size:14px;line-height:1.5}
+.mhint{color:#687175;font-size:12px!important}
+.merr{border-color:#c0392b;background:#fff5f4}
+.mfield{display:grid;gap:6px;font-size:13px;margin:12px 0}
+.mfield span{display:flex;align-items:center;gap:8px}
+.mfield input{flex:1;font-size:17px;padding:12px;border:1px solid #d3cec5;border-radius:9px;min-height:44px}
+.mbtn,.mshoot{min-height:52px;border:0;border-radius:12px;background:#ed684b;color:#fff;font-size:16px;font-weight:700;display:flex;align-items:center;justify-content:center;cursor:pointer;width:100%}
+.mshoot input{display:none}
+.mring{display:flex;align-items:center;gap:16px}
+.mring div{display:grid;font-size:13px}
+.mring b{font-size:26px}
+.mring small{color:#687175;font-size:12px}
+.mwarn{color:#c0392b!important;font-weight:700}
+.mnext{font-weight:600}
+.mreasons{margin:8px 0 0;padding-left:2px;list-style:none;display:grid;gap:4px;color:#c0392b;font-size:13px}
+.mcap{font-size:11px;color:#8a8f8c;text-align:center;margin:0}
+.mdone{font-size:12px;color:#2e7d55;text-align:center;margin:0}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+/* impronta da scansione: non c'è una foto da affiancare, il modello prende tutto */
+.viewerwrap.solo{height:100%}
+.scanheadbtns{display:flex;align-items:center;gap:8px}
+.scanmat{border:1px solid #aaa69d;background:#fff;border-radius:8px;padding:7px 12px;font-size:12px;font-weight:700;color:#172126;text-decoration:none;white-space:nowrap}
+.scanmat:hover{border-color:#ed684b;color:#ed684b}
+.scanlan{font-size:11px;color:#8a5a00;background:#fff6e5;border:1px solid #e8d5a8;border-radius:9px;padding:9px 11px;max-width:230px;line-height:1.5}
+.scanlan code{display:block;margin-top:5px;font-size:11px;color:#172126;background:#fff;padding:4px 6px;border-radius:5px}

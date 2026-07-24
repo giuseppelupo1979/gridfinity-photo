@@ -51,9 +51,22 @@ def normalise_image(data: bytes, limits: ScanLimits):
     if w * h > limits.max_pixels:
         raise ScanError(413, "frame_too_large", f"Immagine da {w}×{h} pixel: troppo grande.",
                         f"Il limite è {limits.max_pixels//1_000_000} megapixel.")
+    focal_35mm = read_focal_35mm(data)      # va letta prima: la ricodifica perde l'EXIF
     out = io.BytesIO()
     img.save(out, "JPEG", quality=90)
-    return out.getvalue(), w, h
+    return out.getvalue(), w, h, focal_35mm
+
+
+def read_focal_35mm(data: bytes):
+    """Focale equivalente 35 mm dall'EXIF. Vale molto: dà la lunghezza focale della
+    fotocamera senza doverla stimare dalle sole viste planari, dove è mal
+    condizionata. Sta nella sub-IFD Exif, non in IFD0."""
+    try:
+        exif = Image.open(io.BytesIO(data)).getexif()
+        value = exif.get(41989) or exif.get_ifd(0x8769).get(41989)
+        return float(value) if value else None
+    except Exception:
+        return None
 
 
 class ScanStore:
@@ -160,12 +173,12 @@ class ScanStore:
                 raise ScanError(409, "too_many_frames",
                                 f"Raggiunto il limite di {self.limits.max_frames} scatti.",
                                 "Avvia la ricostruzione o elimina qualche scatto.")
-            jpeg, w, h = normalise_image(data, self.limits)
+            jpeg, w, h, focal_35mm = normalise_image(data, self.limits)
             filename = f"frame_{len(session.frames):03d}.jpg"
             self.frames_dir(session.id).mkdir(parents=True, exist_ok=True)
             (self.frames_dir(session.id) / filename).write_bytes(jpeg)
             meta = ScanFrameMetadata(frame_id=frame_id, filename=filename,
-                                     created_at=time.time(),
+                                     created_at=time.time(), focal_35mm=focal_35mm,
                                      quality=ScanFrameQuality(width=w, height=h))
             session.frames.append(meta)
             self.save(session)

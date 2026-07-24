@@ -3,6 +3,9 @@ import {createRoot} from "react-dom/client";
 import * as THREE from "three";
 import {GLTFLoader} from "three/examples/jsm/loaders/GLTFLoader.js";
 import {OrbitControls} from "three/examples/jsm/controls/OrbitControls.js";
+import MobileScan from "./scan/MobileScan";
+import ScanPanel from "./scan/ScanPanel";
+import {sessionFromQuery} from "./scan/api";
 import "./style.css";
 
 type Analysis={analysis_id:string;outline_mm:number[][];bbox_mm:number[];area_mm2:number;preview_png_b64:string;parallax_scale:number;warnings:string[]};
@@ -41,6 +44,7 @@ function Field({label,value,onChange,min=0,max=100,step=.1,unit="mm",info}:{labe
 
 function App(){
  const [file,setFile]=useState<File>();const [source,setSource]=useState("");const [analysis,setAnalysis]=useState<Analysis>();const [params,setParams]=useState({...defaults});const [acq,setAcq]=useState({...acqDefaults});const [glb,setGlb]=useState<string>();const [job,setJob]=useState("");const [stale,setStale]=useState(false);const [fix,setFix]=useState<number[]|null>(null);const [busy,setBusy]=useState("");const [message,setMessage]=useState("Carica una foto per iniziare.");const [corners,setCorners]=useState<number[][]>([]);const img=useRef<HTMLImageElement>(null);const lastCorners=useRef<number[][]|undefined>(undefined);
+ const [scanning,setScanning]=useState(false);
  const [brush,setBrush]=useState({mode:"off" as "off"|"add"|"erase",radius:4});const [cursor,setCursor]=useState<{x:number,y:number}|null>(null);const stroke=useRef<{x:number,y:number}[]>([]);const maskImg=useRef<HTMLImageElement>(null);
  const patch=(k:string,v:unknown)=>setParams(p=>({...p,[k]:v}));
  const patchA=(k:string,v:unknown)=>setAcq(a=>({...a,[k]:v}));
@@ -57,6 +61,19 @@ function App(){
   setStale(false);setFix(null);setGlb(j.mesh_glb_b64);setJob(j.job_id);setMessage(`Pronto · ${j.stats.volume_cm3} cm³ · ${j.stats.watertight?"chiuso":"errore mesh"}`)}
  useEffect(()=>{if(!analysis)return;const t=setTimeout(generate,700);return()=>clearTimeout(t)},[analysis,params]);
  useEffect(()=>{if(!file||!analysis)return;const t=setTimeout(()=>analyze(lastCorners.current),700);return()=>clearTimeout(t)},[acq]);
+ function useScan(outline:number[][],heightMm:number){
+  // l'impronta della scansione entra dove entrerebbe quella della foto: da qui in
+  // poi il generatore del bin non sa (e non deve sapere) da dove arriva
+  const xs=outline.map(p=>p[0]), ys=outline.map(p=>p[1]);
+  setAnalysis({analysis_id:"scan",outline_mm:outline,
+   bbox_mm:[+(Math.max(...xs)-Math.min(...xs)).toFixed(2),+(Math.max(...ys)-Math.min(...ys)).toFixed(2)],
+   area_mm2:0,preview_png_b64:"",parallax_scale:1,warnings:[]});
+  patchA("object_height_mm",Math.round(heightMm*10)/10);
+  const suggested=Math.max(1,Math.min(20,Math.ceil((heightMm+6)/7)));
+  setParams(p=>({...p,height_z:suggested}));
+  setScanning(false);
+  setMessage(`Scansione applicata · altezza ${heightMm.toFixed(1)} mm · altezza Z proposta ${suggested}`);
+ }
  function choose(f:File){if(source)URL.revokeObjectURL(source);setFile(f);setSource(URL.createObjectURL(f));setAnalysis(undefined);setGlb(undefined);setJob("");setStale(false);setFix(null);lastCorners.current=undefined;setMessage("Foto pronta. Avvia il rilevamento.")}
  function clickCorner(e:React.MouseEvent){if(!img.current||!file||analysis)return;const r=img.current.getBoundingClientRect();const x=(e.clientX-r.left)*img.current.naturalWidth/r.width,y=(e.clientY-r.top)*img.current.naturalHeight/r.height;const next=[...corners,[x,y]];setCorners(next);if(next.length===4)analyze(next)}
  function brushPoint(e:React.PointerEvent){const el=maskImg.current!;const r=el.getBoundingClientRect();const portrait=el.naturalHeight>=el.naturalWidth;return {x:(e.clientX-r.left)/r.width*(portrait?210:297),y:(e.clientY-r.top)/r.height*(portrait?297:210)}}
@@ -75,6 +92,7 @@ function App(){
     <h2>01 · Acquisizione<Info title="Acquisizione" text="Carica una foto JPEG o PNG con l'oggetto appoggiato su un foglio A4 interamente visibile. «Rileva foglio e oggetto» trova il foglio e ritaglia la sagoma; se il foglio non viene trovato, clicca i suoi quattro angoli direttamente sulla foto."/></h2>
     <label className="drop" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();const f=e.dataTransfer.files[0];if(f)choose(f)}}><input type="file" accept="image/*" onChange={e=>e.target.files?.[0]&&choose(e.target.files[0])}/><span>↑</span><strong>Trascina la foto A4</strong><small>JPEG o PNG · foglio interamente visibile</small></label>
     {file&&<button className="primary" onClick={()=>analyze()}>Rileva foglio e oggetto</button>}
+    <button className="scanstart" onClick={()=>setScanning(true)}>Scansione 3D con smartphone<Info title="Scansione 3D con smartphone" text="Alternativa alla foto singola: il telefono scatta 8-16 foto girando attorno all'oggetto e il computer ne ricostruisce l'ingombro 3D, ricavando anche l'altezza senza calibro. Serve il tappetino A4 con i marker stampato al 100% (assets/scan_mat_a4.pdf). La foto singola resta disponibile e invariata."/></button>
     <h2>02 · Misure e forma<Info title="Misure e forma" text="Parametri del rilevamento della sagoma. Se la foto è già stata analizzata, ogni modifica fa ripartire l'analisi da sola dopo un attimo."/></h2>
     <div className="twocol"><label>Altezza oggetto<Info title="Altezza oggetto" text="Altezza reale dell'oggetto in mm, misurata col calibro. Serve a correggere la parallasse: la parte alta dell'oggetto in foto appare più larga del suo reale appoggio sul foglio. Con 0 nessuna correzione."/><input type="number" min="0" step="0.5" value={acq.object_height_mm} onChange={e=>patchA("object_height_mm",Math.max(0,+e.target.value||0))}/></label><label>Distanza scatto<Info title="Distanza scatto" text="Distanza approssimativa fotocamera–foglio in mm. Usata per la correzione di parallasse quando la foto non contiene dati EXIF; se l'EXIF c'è, viene calcolata da sola."/><input type="number" min="100" step="10" value={acq.distance_mm} onChange={e=>patchA("distance_mm",Math.max(100,+e.target.value||600))}/></label></div>
     <Field label="Sensibilità ombre" value={acq.shadow_sensitivity} min={0} max={1} step={.05} unit="" onChange={v=>patchA("shadow_sensitivity",v)} info="Soglia di separazione tra oggetto e foglio. Valori bassi ignorano ombre leggere e riflessi; valori alti catturano anche dettagli poco contrastati, ma rischiano di includere le ombre nella sagoma."/>
@@ -101,8 +119,9 @@ function App(){
     <div className="checks"><label><input type="checkbox" checked={params.magnets} onChange={e=>patch("magnets",e.target.checked)}/>Magneti Ø6,5<Info title="Magneti Ø6,5" text="Fori Ø6,5 × 2,4 mm sotto i quattro angoli di ogni piedino, per i magneti standard Gridfinity: il bin resta ancorato alla base."/></label><label><input type="checkbox" checked={params.screws} onChange={e=>patch("screws",e.target.checked)}/>Viti M3<Info title="Viti M3" text="Fori Ø3 mm profondi 6 negli stessi punti dei magneti, per fissare il bin alla base con viti M3."/></label><label><input type="checkbox" checked={params.magnet_chamfer} disabled={!params.magnets} onChange={e=>patch("magnet_chamfer",e.target.checked)}/>Smusso magneti<Info title="Smusso magneti" text="Svasatura conica all'imbocco dei fori magnete: inserimento più facile e primo layer più pulito. Attivo solo con i magneti."/></label><label><input type="checkbox" checked={params.stacking_lip} onChange={e=>patch("stacking_lip",e.target.checked)}/>Stacking lip<Info title="Stacking lip" text="Bordo superiore sagomato col profilo Gridfinity: un altro bin appoggiato sopra si centra da solo e resta impilato. Aggiunge 4,75 mm all'altezza."/></label><label><input type="checkbox" checked={params.lite_base} onChange={e=>patch("lite_base",e.target.checked)}/>Base lite<Info title="Base lite" text="Svuota l'interno della base sotto il pavimento della tasca: meno materiale e tempo di stampa. Il pavimento resta pieno."/></label></div>
    </aside>
    <article>
+    {scanning&&<ScanPanel Info={Info} onClose={()=>setScanning(false)} onOutline={useScan}/>}
     <div className="stage">
-     {!source?<div className="empty"><span>42</span><h1>Dal profilo reale<br/>al bin perfetto.</h1><p>Fotografa l’oggetto su un A4. Il foglio diventa il riferimento metrico.</p><p className="by">Progettato e sviluppato da Giuseppe Lupo</p></div>:analysis?<div className="split"><div>
+     {analysis&&!analysis.preview_png_b64?<div className="viewerwrap solo"><Viewer data={glb}/>{stale&&<span className="stale">Modello non aggiornato: non corrisponde ai parametri attuali</span>}</div>:!source?<div className="empty"><span>42</span><h1>Dal profilo reale<br/>al bin perfetto.</h1><p>Fotografa l’oggetto su un A4. Il foglio diventa il riferimento metrico.</p><p className="by">Progettato e sviluppato da Giuseppe Lupo</p></div>:analysis?<div className="split"><div>
       <div className="brushbar">
        <button className={brush.mode==="add"?"active":""} onClick={()=>setBrush(b=>({...b,mode:b.mode==="add"?"off":"add"}))}>+ Aggiungi</button>
        <button className={brush.mode==="erase"?"active":""} onClick={()=>setBrush(b=>({...b,mode:b.mode==="erase"?"off":"erase"}))}>− Cancella</button>
@@ -122,4 +141,8 @@ function App(){
   </section>
  </main>
 }
-createRoot(document.getElementById("root")!).render(<App/>);
+// La SPA è servita da StaticFiles senza fallback di routing: la pagina del telefono
+// vive quindi nello stesso indirizzo, distinta dalla query ?scan=<id>.
+const scanSession = sessionFromQuery();
+createRoot(document.getElementById("root")!).render(
+  scanSession ? <MobileScan/> : <App/>);

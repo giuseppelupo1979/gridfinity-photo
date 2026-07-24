@@ -55,12 +55,29 @@ def angular_separation(a, b):
     return math.degrees(math.acos(max(-1.0, min(1.0, sum(x * y for x, y in zip(v1, v2))))))
 
 
-def intrinsics_for(session, image_shape, views):
-    """Intrinseci di sessione: stimati dalle viste planari quando ce ne sono
-    abbastanza, altrimenti da un campo visivo tipico, dichiarando la minore
+def intrinsics_from_exif(width, height, focal_35mm):
+    """Focale in pixel dalla focale equivalente 35 mm scritta nell'EXIF.
+
+    Il fotogramma 35 mm è largo 36 mm, quindi f_px = f35 · larghezza / 36. È un
+    dato molto migliore di qualunque stima: su un bersaglio planare la focale è
+    mal condizionata, e sbagliarla gonfia la ricostruzione.
+    """
+    if not focal_35mm:
+        return None
+    f = float(focal_35mm) * max(width, height) / 36.0
+    return CameraIntrinsics(fx=f, fy=f, cx=width / 2.0, cy=height / 2.0, dist=[],
+                            source="exif", reduced_accuracy=False)
+
+
+def intrinsics_for(session, image_shape, views, focal_35mm=None):
+    """Intrinseci di sessione, in ordine di affidabilità: EXIF, poi calibrazione
+    dalle viste planari, infine un campo visivo tipico dichiarando la minore
     precisione."""
     h, w = image_shape[:2]
     spec = load_mat_spec()
+    from_exif = intrinsics_from_exif(w, h, focal_35mm)
+    if from_exif is not None:
+        return from_exif
     estimated = calibrate_from_views(views, (w, h), spec) if len(views) >= 3 else None
     if estimated is not None:
         K, dist = estimated
@@ -78,8 +95,8 @@ def matrix_of(intrinsics: CameraIntrinsics):
                      [0, intrinsics.fy, intrinsics.cy], [0, 0, 1]], np.float64)
 
 
-def analyse_frame(image_bgr, session, limits, spec=None):
-    """Posa e qualità di un fotogramma. Restituisce (pose, quality, motivi)."""
+def analyse_frame(image_bgr, session, limits, spec=None, focal_35mm=None):
+    """Posa e qualità di un fotogramma. Restituisce (pose, quality)."""
     spec = spec or load_mat_spec()
     quality = measure_quality(image_bgr, limits)
     grey = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
@@ -87,7 +104,9 @@ def analyse_frame(image_bgr, session, limits, spec=None):
     if len(ids) == 0:
         quality.reasons.append("tappetino non inquadrato")
         return None, quality
-    intrinsics = session.intrinsics or intrinsics_for(session, image_bgr.shape, [(ids, corners)])
+    intrinsics = session.intrinsics
+    if intrinsics is None or (intrinsics.source == "fallback_fov" and focal_35mm):
+        intrinsics = intrinsics_for(session, image_bgr.shape, [(ids, corners)], focal_35mm)
     session.intrinsics = intrinsics
     K = matrix_of(intrinsics)
     dist = np.array(intrinsics.dist) if intrinsics.dist else None
@@ -151,7 +170,11 @@ def refine_calibration(session, store, spec=None):
     if not metas or size is None:
         return session.intrinsics
 
-    calibrated = calibrate_from_views(detections, size, spec) if len(detections) >= 3 else None
+    # Con la focale dall'EXIF non si ricalibra: quel dato è più affidabile di una
+    # stima da bersaglio planare, dove la focale è mal condizionata.
+    trust_exif = session.intrinsics is not None and session.intrinsics.source == "exif"
+    calibrated = None if trust_exif else (
+        calibrate_from_views(detections, size, spec) if len(detections) >= 3 else None)
     if calibrated is not None:
         K, dist = calibrated
         session.intrinsics = CameraIntrinsics(

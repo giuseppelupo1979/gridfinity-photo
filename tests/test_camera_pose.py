@@ -24,6 +24,36 @@ def test_mat_spec_is_consistent_with_the_printed_sheet():
         assert not inside, f"marker {m['id']} dentro la zona dell'oggetto"
 
 
+def test_mat_elements_do_not_overlap():
+    """Il righello finiva sopra il marker centrale e i due testi si sovrapponevano a
+    entrambi: sul foglio stampato era illeggibile e il marker irriconoscibile.
+    Le fasce verticali degli elementi devono restare separate."""
+    from backend.tools import make_scan_mat as mat
+    spec = load_mat_spec()
+    bands = []
+    for m in spec["markers"]:
+        cy, half = m["center_mm"][1], m["size_mm"] / 2
+        bands.append((f"marker {m['id']}", cy - half, cy + half, m["center_mm"][0]))
+    ruler_y = spec["ruler"]["from_mm"][1]
+    bands.append(("righello", ruler_y - 5.5, ruler_y + 3.0, 0.0))
+    for name, y, size in (("avviso", mat.WARNING_Y, 4.6), ("crediti", mat.CREDIT_Y, 3.2),
+                          ("etichetta", mat.ZONE_LABEL_Y, 4.4)):
+        bands.append((name, y - size, y + size * 0.4, 0.0))
+
+    for i, (n1, lo1, hi1, x1) in enumerate(bands):
+        for n2, lo2, hi2, x2 in bands[i + 1:]:
+            if n1.startswith("marker") and n2.startswith("marker"):
+                continue                       # marker diversi stanno su colonne diverse
+            overlap = lo1 < hi2 and lo2 < hi1
+            far_apart = abs(x1 - x2) > 60      # se sono lontani in X non si toccano
+            assert not (overlap and not far_apart), f"{n1} si sovrappone a {n2}"
+
+    zone = spec["object_zone_mm"]
+    assert ruler_y + 3.0 < -zone["height"] / 2, "il righello invade la zona dell'oggetto"
+    assert mat.ZONE_LABEL_Y - 4.4 > zone["height"] / 2, \
+        "l'etichetta finirebbe sotto l'oggetto e potrebbe essere scambiata per esso"
+
+
 def test_markers_detected_in_every_orbit_view():
     spec, K, frames = scene_frames(count=12)
     for f in frames:
@@ -69,6 +99,20 @@ def test_axes_orientation_has_no_mirroring():
         return np.sign((a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]))
 
     assert turn(origin, px, py) == turn(truth[0], truth[1], truth[2]), "assi specchiati"
+
+
+def test_exif_focal_gives_intrinsics_without_calibrating():
+    """La focale equivalente 35 mm scritta dai telefoni vale più di qualunque stima:
+    su un bersaglio planare la focale è mal condizionata, e con poche foto la
+    calibrazione non parte nemmeno."""
+    from backend.app.scan_pipeline import intrinsics_from_exif
+    width, height = 1600, 1200
+    true_f = intrinsics(width, height, hfov_deg=62.0)[0, 0]
+    f35 = true_f * 36.0 / width                       # equivalente 35 mm corrispondente
+    got = intrinsics_from_exif(width, height, f35)
+    assert got is not None and got.source == "exif" and not got.reduced_accuracy
+    assert abs(got.fx - true_f) / true_f < 0.01, "focale da EXIF fuori dall'1%"
+    assert intrinsics_from_exif(width, height, None) is None
 
 
 def test_pose_fails_clearly_when_mat_is_not_visible():

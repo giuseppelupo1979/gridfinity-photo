@@ -249,7 +249,62 @@ impronta che genera un bin Gridfinity chiuso (test dedicato).
 
 Test: 82 verdi in totale.
 
-## Prossimo passo — M3
+## M3 + M7 — Pagina mobile, pannello desktop, integrazione col bin ✅
+
+File nuovi: `frontend/src/scan/api.ts`, `coverage.ts`, `MobileScan.tsx`,
+`ScanPanel.tsx`; `backend/app/scan_pipeline.py` esteso con l'innesco EXIF.
+
+Percorso verificato nel browser dall'inizio alla fine: pannello desktop → QR →
+pagina del telefono (accoppiamento, verifica righello, scatti guidati con motivo
+del rifiuto) → galleria e ricostruzione dal computer → **«Usa per il bin»**, che
+compila impronta e altezza e propone l'altezza Z. Con 20 foto sintetiche:
+93 × 50 × 34 mm, bin generato da 278 cm³ chiuso, senza toccare nulla a mano.
+
+### Difetti trovati provando davvero, non solo compilando
+
+1. **Il QR portava a `localhost`** (segnalato dall'utente): dal telefono
+   significa collegarsi a sé stesso. Ora il server sostituisce il proprio
+   indirizzo di rete quando l'app è aperta su localhost.
+2. **Il server ascoltava solo su 127.0.0.1**, quindi anche con l'indirizzo giusto
+   Safari diceva «connessione al server non riuscita». Aggiunto `GF_HOST` a
+   `run.sh` e, soprattutto, un **controllo reale**: l'app prova a connettersi al
+   proprio indirizzo di rete e, se non risponde, lo dice con il comando da usare
+   invece di mostrare un QR che non porta da nessuna parte.
+3. **Il tappetino aveva elementi sovrapposti** (segnalato dall'utente): il
+   righello attraversava il marker centrale e i due testi si sovrapponevano a
+   entrambi. Causa: in SVG la Y cresce verso il basso, e l'avviso che doveva
+   stare in alto finiva in fondo. Layout rifatto a fasce esplicite, più un test
+   geometrico che verifica che non si tocchino.
+4. **Il trattino lungo usciva come «?»** nel PDF: il font standard è latin-1.
+5. **QR e miniature non potevano autenticarsi**: un `<img src>` non manda header.
+   Il QR viaggia ora dentro la risposta di creazione come data URL (e non esiste
+   più un endpoint pubblico che esporrebbe il token); le miniature si scaricano
+   come blob con l'header e si rilasciano gli object URL.
+6. **Con l'impronta da scansione non c'è una foto**, e il palco mostrava ancora
+   la schermata iniziale invece del modello 3D appena generato.
+
+### Focale dall'EXIF
+
+`intrinsics_from_exif` usa `FocalLengthIn35mmFilm` quando la fotocamera la
+scrive: verificato 1333 px contro 1331 reali. La focale va letta **prima** della
+normalizzazione, che ricodificando il JPEG perde l'EXIF. Non cambia i test
+sintetici (lì la calibrazione planare correggeva già), ma è ciò che rende
+affidabile il caso reale con poche foto, dove la calibrazione non parte nemmeno.
+
+Test: 89 verdi. `npm run build` e `tsc --noEmit` puliti.
+
+## Cosa resta fuori
+
+- **Cattura live** con `getUserMedia` e anello orbitale sovrapposto: serve HTTPS
+  in locale (mkcert). La modalità a scatti singoli funziona ovunque ed è quella
+  attiva.
+- **WebSocket**: si usa il polling, più semplice e sufficiente.
+- **Pennello di correzione sulle silhouette** dal desktop: l'API c'è
+  (`apply_mask_edits`, `PATCH .../frames/{id}`), manca il disegno nella galleria.
+- **Ricetta v2** con hash dei fotogrammi e pose: non ancora scritta.
+- **Culla 3D conformale** e animazione di inserimento: fuori scope dichiarato.
+
+## Storico milestone precedenti
 
 QR di pairing già servito da `/api/scan/qr/{id}.svg`. Manca la pagina mobile
 dentro la SPA (attivata da `?scan=<id>` con token nel fragment), la cattura
