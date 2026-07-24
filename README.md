@@ -349,6 +349,20 @@ va), il pulsante **«Ricostruisci»**, poi misure, affidabilità e avvisi.
 **«Usa per il bin»** porta impronta e altezza nel generatore, che propone
 l'altezza Z adatta. La scansione si scarica in STL/GLB, il bin in STL/3MF.
 
+### Le foto caricate
+
+Restano **su questo server** (mai inviate altrove) dentro `jobs/scans/<sessione>/`
+e vengono cancellate:
+
+- **subito**, premendo «Annulla» nella schermata di scansione;
+- **automaticamente entro 24 ore**, contate dall'ultima attività della sessione.
+  La pulizia gira all'avvio, alla creazione di ogni nuova sessione e comunque
+  **ogni ora** a server acceso, così la scadenza non dipende dal fatto che
+  qualcuno usi l'app.
+
+La sessione stessa scade dopo **30 minuti di inattività**: da lì il token non
+vale più e il telefono deve ripartire da un QR nuovo.
+
 ### Limiti da conoscere
 
 - **L'ingombro esce in eccesso**, tipicamente del 10–15 %: un visual hull è per

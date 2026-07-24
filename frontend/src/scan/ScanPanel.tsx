@@ -98,8 +98,9 @@ export default function ScanPanel({onOutline, onClose, Info}: Props) {
           <Info title="Scansione 3D" text={
             "Il telefono fa da fotocamera: inquadri il QR, scatti 8-16 foto girando attorno "
             + "all'oggetto appoggiato sul tappetino stampato, e il computer ricostruisce "
-            + "l'ingombro 3D. Serve il tappetino A4 con i marker, stampato al 100%: lo trovi "
-            + "in assets/scan_mat_a4.pdf."}/>
+            + "l'ingombro 3D. Serve il tappetino A4 con i marker, stampato al 100%: "
+            + "scaricalo col pulsante qui a destra. Le foto restano su questo server e "
+            + "vengono cancellate da sole entro 24 ore; «Annulla» le elimina subito."}/>
         </h2>
         <div className="scanheadbtns">
           <a className="scanmat" href="/api/scan/mat.pdf" target="_blank" rel="noopener">
@@ -110,7 +111,9 @@ export default function ScanPanel({onOutline, onClose, Info}: Props) {
             + "Va stampato a grandezza reale: nelle opzioni di stampa scegli «Dimensioni "
             + "effettive» o «100%», mai «adatta alla pagina». Il telefono ti chiederà poi "
             + "di misurare col righello il segmento da 100 mm stampato sul foglio."}/>
-          <button className="scanclose" onClick={discard} aria-label="Chiudi la scansione">
+          <button className="scanclose" onClick={discard}
+                  title="Chiude la scansione ed elimina subito le foto caricate"
+                  aria-label="Annulla la scansione ed elimina le foto">
             Annulla
           </button>
         </div>
@@ -183,7 +186,10 @@ export default function ScanPanel({onOutline, onClose, Info}: Props) {
       )}
 
       <footer className="scanfoot">
-        <p>{message}</p>
+        <p>{message}
+          {session && <small className="scanprivacy">Le foto restano su questo server e si
+            cancellano da sole entro 24 ore. «Annulla» le elimina subito.</small>}
+        </p>
         <div>
           {ready && <>
             <button onClick={() => downloadScan(session!.id, token, "stl")}>STL scansione</button>

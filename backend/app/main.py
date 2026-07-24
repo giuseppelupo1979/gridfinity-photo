@@ -1,4 +1,5 @@
 import json, logging, os, time, uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.exceptions import RequestValidationError
@@ -18,7 +19,19 @@ ROOT = Path(__file__).resolve().parents[2]
 JOBS = ROOT / "jobs"
 JOBS.mkdir(exist_ok=True)
 log = logging.getLogger("uvicorn.error")
-app = FastAPI(title="Gridfinity Photo Generator", version="1.0")
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    import asyncio
+    task = asyncio.get_running_loop().create_task(_periodic_cleanup())
+    try:
+        yield
+    finally:
+        task.cancel()
+
+
+app = FastAPI(title="Gridfinity Photo Generator", version="1.0", lifespan=lifespan)
 
 
 def clean_jobs(max_age_s=86400):
@@ -35,6 +48,22 @@ clean_jobs()
 scan_api.STORE = ScanStore(JOBS / "scans")
 scan_api.STORE.cleanup()
 app.include_router(scan_api.router)
+
+CLEANUP_EVERY_S = 3600
+
+
+async def _periodic_cleanup():
+    """Legare la pulizia solo all'avvio e alla creazione di una sessione non basta:
+    se nessuno usa l'app per giorni, le foto caricate resterebbero su disco ben oltre
+    le 24 h dichiarate. Questo ciclo gira comunque, a server acceso."""
+    import asyncio
+    while True:
+        await asyncio.sleep(CLEANUP_EVERY_S)
+        try:
+            await run_in_threadpool(clean_jobs)
+            await run_in_threadpool(scan_api.STORE.cleanup)
+        except Exception:
+            log.exception("pulizia periodica non riuscita")
 
 
 def error(status, code, message, hint):
