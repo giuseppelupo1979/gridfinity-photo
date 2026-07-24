@@ -13,3 +13,7 @@ httpx>=0.27
 mapbox-earcut>=1.0
 networkx>=3.3
 lxml>=5.3
+# scansione 3D: QR di pairing (puro Python, nessuna CDN) e marching cubes.
+# scikit-image porta con sé scipy: verificato che i test esistenti restano verdi.
+segno>=1.6
+scikit-image>=0.24

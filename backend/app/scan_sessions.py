@@ -1,0 +1,178 @@
+"""Storage su disco delle sessioni di scansione.
+
+Le analisi del flusso "foto singola" vivono in un FIFO da 8 voci in RAM: qui
+non basterebbe, perché una sessione tiene fino a 20 JPEG ad alta risoluzione e
+deve sopravvivere a un riavvio del server. Ogni sessione è una directory sotto
+jobs/scans/ con session.json scritto atomicamente.
+"""
+import hashlib, io, json, os, re, secrets, shutil, threading, time, uuid
+from pathlib import Path
+from PIL import Image, ImageOps
+from .scan_models import (ScanFrameMetadata, ScanFrameQuality, ScanLimits,
+                          ScanSession, ScanSessionPublic)
+
+ID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+class ScanError(Exception):
+    """Errore con la forma {code, message, hint} usata da tutta l'API."""
+    def __init__(self, status, code, message, hint=""):
+        self.status, self.code, self.message, self.hint = status, code, message, hint
+        super().__init__(message)
+
+
+def _atomic_write(path: Path, text: str):
+    tmp = path.with_suffix(path.suffix + f".tmp{os.getpid()}")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)          # rename atomico: nessun session.json a metà
+
+
+def normalise_image(data: bytes, limits: ScanLimits):
+    """Valida davvero l'immagine decodificandola (l'estensione non è una prova) e
+    applica l'orientamento EXIF: cv2.imdecode lo ignora e i JPEG dei telefoni
+    arrivano ruotati."""
+    if len(data) > limits.max_file_bytes:
+        raise ScanError(413, "frame_too_large",
+                        f"Immagine troppo grande ({len(data)//1024} kB).",
+                        f"Il limite è {limits.max_file_bytes//1024//1024} MB per scatto.")
+    try:
+        img = Image.open(io.BytesIO(data))
+        img.verify()                                  # verify() invalida l'oggetto
+        img = Image.open(io.BytesIO(data))
+        if img.format not in ("JPEG", "PNG"):
+            raise ValueError(f"formato {img.format}")
+        img = ImageOps.exif_transpose(img).convert("RGB")
+    except ScanError:
+        raise
+    except Exception as exc:
+        raise ScanError(415, "invalid_image", "Il file inviato non è un'immagine valida.",
+                        "Usa una foto JPEG o PNG scattata dalla fotocamera.") from exc
+    w, h = img.size
+    if w * h > limits.max_pixels:
+        raise ScanError(413, "frame_too_large", f"Immagine da {w}×{h} pixel: troppo grande.",
+                        f"Il limite è {limits.max_pixels//1_000_000} megapixel.")
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=90)
+    return out.getvalue(), w, h
+
+
+class ScanStore:
+    def __init__(self, root: Path, limits: ScanLimits | None = None):
+        self.root = root
+        self.limits = limits or ScanLimits()
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+
+    # ---------------- percorsi (costruiti dal server: mai dai dati del client)
+
+    def _dir(self, sid: str) -> Path:
+        if not ID_RE.match(sid or ""):
+            raise ScanError(404, "session_not_found", "Sessione non trovata.",
+                            "Ricarica la pagina e avvia una nuova scansione.")
+        return self.root / sid
+
+    def frames_dir(self, sid: str) -> Path:
+        return self._dir(sid) / "frames"
+
+    def frame_file(self, sid: str, filename: str) -> Path:
+        if not re.match(r"^frame_\d{3}\.jpg$", filename or ""):
+            raise ScanError(404, "frame_not_found", "Fotogramma non trovato.", "")
+        return self.frames_dir(sid) / filename
+
+    # ---------------- ciclo di vita
+
+    def create(self, mat_mode="aruco", note="") -> tuple[ScanSession, str]:
+        self.cleanup()
+        token = secrets.token_urlsafe(32)                   # 256 bit
+        now = time.time()
+        sid = uuid.uuid4().hex
+        session = ScanSession(id=sid, mat_mode=mat_mode, note=note, created_at=now,
+                              updated_at=now, expires_at=now + self.limits.session_ttl_s)
+        with self._lock:
+            self.frames_dir(sid).mkdir(parents=True, exist_ok=True)
+            self._persist(session, token_hash=hashlib.sha256(token.encode()).hexdigest())
+        return session, token
+
+    def _persist(self, session: ScanSession, token_hash: str | None = None):
+        path = self._dir(session.id) / "session.json"
+        payload = session.model_dump()
+        if token_hash is None:
+            token_hash = json.loads(path.read_text(encoding="utf-8"))["token_hash"]
+        payload["token_hash"] = token_hash                  # in chiaro non serve a nessuno
+        _atomic_write(path, json.dumps(payload, indent=1, sort_keys=True))
+
+    def _load(self, sid: str) -> tuple[ScanSession, str]:
+        path = self._dir(sid) / "session.json"
+        if not path.exists():
+            raise ScanError(404, "session_not_found", "Sessione non trovata o già cancellata.",
+                            "Avvia una nuova scansione dal computer.")
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return ScanSession.model_validate(raw), raw["token_hash"]
+
+    def authorize(self, sid: str, token: str) -> ScanSession:
+        with self._lock:
+            session, token_hash = self._load(sid)
+            given = hashlib.sha256((token or "").encode()).hexdigest()
+            if not secrets.compare_digest(given, token_hash):
+                raise ScanError(403, "invalid_token", "Codice di sessione non valido.",
+                                "Inquadra di nuovo il QR mostrato sul computer.")
+            if time.time() > session.expires_at:
+                raise ScanError(410, "session_expired", "Sessione scaduta per inattività.",
+                                "Avvia una nuova scansione dal computer.")
+            return session
+
+    def save(self, session: ScanSession):
+        with self._lock:
+            session.updated_at = time.time()
+            session.expires_at = session.updated_at + self.limits.session_ttl_s
+            self._persist(session)
+
+    def delete(self, sid: str):
+        with self._lock:
+            shutil.rmtree(self._dir(sid), ignore_errors=True)
+
+    def cleanup(self):
+        """Elimina sessioni oltre la vita dei dati o scadute da un pezzo. Gira
+        all'avvio e a ogni creazione, così il disco si libera anche dopo un crash."""
+        now = time.time()
+        with self._lock:
+            for d in self.root.iterdir() if self.root.exists() else []:
+                if not d.is_dir() or not ID_RE.match(d.name):
+                    continue
+                try:
+                    raw = json.loads((d / "session.json").read_text(encoding="utf-8"))
+                    stale = (now - raw.get("created_at", 0) > self.limits.data_ttl_s
+                             or now - raw.get("updated_at", 0) > self.limits.data_ttl_s)
+                except Exception:
+                    stale = now - d.stat().st_mtime > self.limits.data_ttl_s
+                if stale:
+                    shutil.rmtree(d, ignore_errors=True)
+
+    # ---------------- fotogrammi
+
+    def add_frame(self, session: ScanSession, frame_id: str, data: bytes) -> ScanFrameMetadata:
+        """Idempotente su frame_id: un reinvio dopo una rete caduta non duplica."""
+        with self._lock:
+            for existing in session.frames:
+                if existing.frame_id == frame_id:
+                    return existing
+            if len(session.frames) >= self.limits.max_frames:
+                raise ScanError(409, "too_many_frames",
+                                f"Raggiunto il limite di {self.limits.max_frames} scatti.",
+                                "Avvia la ricostruzione o elimina qualche scatto.")
+            jpeg, w, h = normalise_image(data, self.limits)
+            filename = f"frame_{len(session.frames):03d}.jpg"
+            self.frames_dir(session.id).mkdir(parents=True, exist_ok=True)
+            (self.frames_dir(session.id) / filename).write_bytes(jpeg)
+            meta = ScanFrameMetadata(frame_id=frame_id, filename=filename,
+                                     created_at=time.time(),
+                                     quality=ScanFrameQuality(width=w, height=h))
+            session.frames.append(meta)
+            self.save(session)
+            return meta
+
+    def public(self, session: ScanSession) -> ScanSessionPublic:
+        return ScanSessionPublic(id=session.id, state=session.state, mat_mode=session.mat_mode,
+                                 paired=session.paired, expires_at=session.expires_at,
+                                 frames=session.frames, coverage=session.coverage,
+                                 reconstruction=session.reconstruction, limits=self.limits)

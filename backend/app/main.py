@@ -10,6 +10,8 @@ from starlette.concurrency import run_in_threadpool
 from .models import AnalyzeOptions, GenerateRequest, RefineRequest, RecipeImport
 from .image_pipeline import ANALYSES, DetectionError, analyze_bytes, outline_from_mask, preview
 from .geometry import GridTooSmall, build_mesh, export_3mf, glb_b64
+from . import scan_api
+from .scan_sessions import ScanStore
 import cv2
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,6 +29,12 @@ def clean_jobs(max_age_s=86400):
 
 
 clean_jobs()
+
+# le sessioni di scansione stanno su disco sotto jobs/, che sul VPS è un volume
+# persistente: sopravvivono a un riavvio e vengono ripulite dopo 24 h
+scan_api.STORE = ScanStore(JOBS / "scans")
+scan_api.STORE.cleanup()
+app.include_router(scan_api.router)
 
 
 def error(status, code, message, hint):
