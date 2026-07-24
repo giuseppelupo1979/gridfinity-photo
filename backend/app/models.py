@@ -7,6 +7,7 @@ Point = tuple[float, float]
 class AnalyzeOptions(BaseModel):
     corners: list[Point] | None = Field(None, min_length=4, max_length=4)
     distance_mm: float = Field(600, ge=100, le=5000)
+    focal_35mm: float | None = Field(None, gt=3, lt=200)
     object_height_mm: float = Field(0, ge=0, le=500)
     parallax_enabled: bool = True
     shadow_sensitivity: float = Field(0.5, ge=0, le=1)

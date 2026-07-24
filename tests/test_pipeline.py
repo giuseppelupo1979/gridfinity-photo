@@ -78,6 +78,17 @@ def test_analyze_response_is_json_serialisable_with_exif():
         assert type(result[key]) is float, f"{key} non è un float Python: {type(result[key])}"
 
 
+def test_declared_focal_survives_client_side_resize():
+    data, corners = synthetic()
+    result = analyze_bytes(
+        data,
+        AnalyzeOptions(corners=corners, focal_35mm=26, object_height_mm=30,
+                       shadow_sensitivity=0),
+    )
+    assert result["exif"] == {"focal_35mm": 26.0}
+    assert result["parallax_scale"]<1, "parallasse non applicata: distanza EXIF non usata"
+
+
 def test_corners_require_four():
     with pytest.raises(ValueError):
         AnalyzeOptions(corners=[[0,0],[1,0],[1,1]])
@@ -93,4 +104,3 @@ def test_exif_distance_scales_with_sheet_width():
     assert d_land==pytest.approx(d_port*297/210)
     d_fallback,info2=exif_distance(b"not an image",4000,1000,210,600)
     assert d_fallback==600 and info2=={}
-

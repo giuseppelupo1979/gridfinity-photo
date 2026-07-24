@@ -147,12 +147,14 @@ def preview(rectified, mask):
     return base64.b64encode(out.getvalue()).decode()
 
 
-def exif_distance(data, image_width, sheet_width_px, sheet_width_mm, fallback):
+def exif_distance(data, image_width, sheet_width_px, sheet_width_mm, fallback, declared_focal_35mm=None):
     try:
-        im = Image.open(io.BytesIO(data))
-        exif = im.getexif()
-        # FocalLengthIn35mmFilm sta nella sub-IFD Exif nelle foto reali, in IFD0 in alcuni encoder
-        f35 = exif.get(41989) or exif.get_ifd(0x8769).get(41989)
+        f35 = declared_focal_35mm
+        if not f35:
+            im = Image.open(io.BytesIO(data))
+            exif = im.getexif()
+            # FocalLengthIn35mmFilm sta nella sub-IFD Exif nelle foto reali, in IFD0 in alcuni encoder
+            f35 = exif.get(41989) or exif.get_ifd(0x8769).get(41989)
         if f35:
             fpx = float(f35) * image_width / 36
             # float(): sheet_width_px arriva da np.linalg.norm, i suoi scalari non sono serializzabili in JSON
@@ -169,7 +171,8 @@ def analyze_bytes(data, options):
     rect, portrait, _ = rectify(image, quad)
     mask = segment_object(rect, options.shadow_sensitivity)
     sheet_width_px = (np.linalg.norm(quad[1]-quad[0]) + np.linalg.norm(quad[2]-quad[3])) / 2
-    distance, exif = exif_distance(data, image.shape[1], sheet_width_px, 210 if portrait else 297, options.distance_mm)
+    distance, exif = exif_distance(data, image.shape[1], sheet_width_px, 210 if portrait else 297,
+                                    options.distance_mm, options.focal_35mm)
     scale = float(max(.1, (distance-options.object_height_mm)/distance)) if options.parallax_enabled else 1.0
     outline = outline_from_mask(mask, options.simplify_mm, options.shape_mode, options.smooth, scale, options.corner_radius_mm)
     aid = uuid.uuid4().hex

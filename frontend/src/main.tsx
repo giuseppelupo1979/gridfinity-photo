@@ -6,6 +6,7 @@ import {OrbitControls} from "three/examples/jsm/controls/OrbitControls.js";
 import MobileScan from "./scan/MobileScan";
 import ScanPanel from "./scan/ScanPanel";
 import {sessionFromQuery} from "./scan/api";
+import {prepareShot} from "./scan/image";
 import "./style.css";
 
 type Analysis={analysis_id:string;outline_mm:number[][];bbox_mm:number[];area_mm2:number;preview_png_b64:string;parallax_scale:number;warnings:string[]};
@@ -49,8 +50,47 @@ function App(){
  const patch=(k:string,v:unknown)=>setParams(p=>({...p,[k]:v}));
  const patchA=(k:string,v:unknown)=>setAcq(a=>({...a,[k]:v}));
  const int=(v:string,min:number,max:number)=>Math.min(max,Math.max(min,Math.round(+v||min)));
- async function analyze(manual?:number[][]){if(!file)return;setBusy("Analisi foto…");const fd=new FormData();fd.append("image",file);fd.append("options",JSON.stringify({corners:manual?.length===4?manual:undefined,...acq,parallax_enabled:true,simplify_mm:.3}));
-  const r=await fetch("/api/analyze",{method:"POST",body:fd});const j=await r.json();setBusy("");if(!r.ok){setMessage(j.message+" "+j.hint);if(j.code==="sheet_not_found")setCorners([]);return}lastCorners.current=manual?.length===4?manual:undefined;setAnalysis(j);setMessage(j.warnings?.[0]||"Sagoma rilevata. Controlla le misure.");setCorners([])}
+ async function analyze(manual?:number[][]){
+  if(!file||busy)return;
+  const controller=new AbortController();
+  const timeout=window.setTimeout(()=>controller.abort(),120_000);
+  try{
+   setBusy("Preparazione foto…");
+   const shot=await prepareShot(file);
+   const naturalWidth=img.current?.naturalWidth||shot.width;
+   const naturalHeight=img.current?.naturalHeight||shot.height;
+   const scaledCorners=manual?.length===4
+    ?manual.map(([x,y])=>[x*shot.width/naturalWidth,y*shot.height/naturalHeight])
+    :undefined;
+   const fd=new FormData();
+   fd.append("image",shot.blob,"foto.jpg");
+   fd.append("options",JSON.stringify({corners:scaledCorners,...acq,
+    focal_35mm:shot.focal35,parallax_enabled:true,simplify_mm:.3}));
+   setBusy("Caricamento e analisi…");
+   const r=await fetch("/api/analyze",{method:"POST",body:fd,signal:controller.signal});
+   const contentType=r.headers.get("content-type")||"";
+   const j=contentType.includes("application/json")?await r.json():null;
+   if(!r.ok){
+    const detail=j?[j.message,j.hint].filter(Boolean).join(" "):`Errore del server (${r.status}).`;
+    setMessage(detail||"Non è stato possibile analizzare la foto.");
+    if(j?.code==="sheet_not_found")setCorners([]);
+    return;
+   }
+   if(!j)throw new Error("risposta del server non valida");
+   lastCorners.current=manual?.length===4?manual:undefined;
+   setAnalysis(j);
+   setMessage(j.warnings?.[0]||"Sagoma rilevata. Controlla le misure.");
+   setCorners([]);
+  }catch(error){
+   const timedOut=error instanceof DOMException&&error.name==="AbortError";
+   setMessage(timedOut
+    ?"L’analisi ha impiegato troppo tempo. La foto è stata ridotta: controlla la connessione e riprova."
+    :"Caricamento o analisi non riusciti. Controlla la connessione e riprova.");
+  }finally{
+   window.clearTimeout(timeout);
+   setBusy("");
+  }
+ }
  async function generate(){if(!analysis)return;setBusy("Generazione 3D…");const r=await fetch("/api/generate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({outline_mm:analysis.outline_mm,params})});const j=await r.json();setBusy("");
   if(!r.ok){
    // il modello a schermo non corrisponde più ai parametri: marcalo e togli i download,
@@ -95,7 +135,7 @@ function App(){
    <aside>
     <h2>01 · Acquisizione<Info title="Acquisizione" text="Carica una foto JPEG o PNG con l'oggetto appoggiato su un foglio A4 interamente visibile. «Rileva foglio e oggetto» trova il foglio e ritaglia la sagoma; se il foglio non viene trovato, clicca i suoi quattro angoli direttamente sulla foto."/></h2>
     <label className="drop" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();const f=e.dataTransfer.files[0];if(f)choose(f)}}><input type="file" accept="image/*" onChange={e=>e.target.files?.[0]&&choose(e.target.files[0])}/><span>↑</span><strong>Trascina la foto A4</strong><small>JPEG o PNG · foglio interamente visibile</small></label>
-    {file&&<button className="primary" onClick={()=>analyze()}>Rileva foglio e oggetto</button>}
+    {file&&<button className="primary" disabled={!!busy} onClick={()=>analyze()}>Rileva foglio e oggetto</button>}
     <button className="scanstart" onClick={()=>setScanning(true)}>Scansione 3D con smartphone<Info title="Scansione 3D con smartphone" text="Alternativa alla foto singola: il telefono scatta 8-16 foto girando attorno all'oggetto e il computer ne ricostruisce l'ingombro 3D, ricavando anche l'altezza senza calibro. Serve il tappetino A4 con i marker stampato al 100% (assets/scan_mat_a4.pdf). La foto singola resta disponibile e invariata."/></button>
     <h2>02 · Misure e forma<Info title="Misure e forma" text="Parametri del rilevamento della sagoma. Se la foto è già stata analizzata, ogni modifica fa ripartire l'analisi da sola dopo un attimo."/></h2>
     <div className="twocol"><label>Altezza oggetto<Info title="Altezza oggetto" text="Altezza reale dell'oggetto in mm, misurata col calibro. Serve a correggere la parallasse: la parte alta dell'oggetto in foto appare più larga del suo reale appoggio sul foglio. Con 0 nessuna correzione."/><input type="number" min="0" step="0.5" value={acq.object_height_mm} onChange={e=>patchA("object_height_mm",Math.max(0,+e.target.value||0))}/></label><label>Distanza scatto<Info title="Distanza scatto" text="Distanza approssimativa fotocamera–foglio in mm. Usata per la correzione di parallasse quando la foto non contiene dati EXIF; se l'EXIF c'è, viene calcolata da sola."/><input type="number" min="100" step="10" value={acq.distance_mm} onChange={e=>patchA("distance_mm",Math.max(100,+e.target.value||600))}/></label></div>
