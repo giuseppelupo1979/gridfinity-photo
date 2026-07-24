@@ -91,9 +91,83 @@ se un giorno fallisse, vorrebbe dire che esiste un segnale sfruttabile.
 
 Test: 50 verdi in totale.
 
+## M6 — Visual hull, mesh, affidabilità, viste mancanti ✅
+
+**Anticipata rispetto all'ordine delle milestone**, e la scelta si è rivelata
+giusta: è l'unico pezzo che poteva non funzionare, ed è emerso che due regole
+della specifica erano sbagliate. Costruirci sopra l'interfaccia prima di
+verificarlo sarebbe stato lavoro a rischio. È testabile in modo puramente
+sintetico, quindi non serviva la UI.
+
+File nuovi:
+- `backend/app/visual_hull.py` — carving vettorializzato a blocchi, pulizia,
+  marching cubes, allineamento a Z=0, impronta 2D.
+- `backend/app/scan_quality.py` — copertura, affidabilità, viste mancanti,
+  incertezza sull'altezza, avvisi.
+- `tests/test_visual_hull.py` — 14 test su box, cilindro e L asimmetrica.
+
+Risultati sui solidi noti (12 azimut × 2 elevazioni, voxel 2 → 1 mm, ~2 s):
+
+| Solido | Atteso | Ricostruito | Impronta |
+|---|---|---|---|
+| box 80×40×30 | 80×40×30 | 86×46×32 | 85×45 |
+| cilindro r25 h40 | 50×50×40 | 50×50×42 | 49×49 |
+| L asimmetrica | 80×40×26 | 84×44×28 | 83×43 |
+
+L'eccesso è intrinseco al visual hull (è per costruzione un sovra-insieme) più
+la quantizzazione: direzione **sicura** per una tasca, dove un ingombro
+abbondante si stampa e uno stretto no. I test verificano proprio questo:
+mai sotto il vero, mai oltre +7 mm.
+
+### Due regole della specifica che erano sbagliate
+
+1. **«Consenso al 90%, tollerando una piccola percentuale di outlier».**
+   Rompe il visual hull. Le viste che *scavano* un dato voxel sono pochissime
+   (solo quelle allineate col lato giusto), quindi una soglia percentuale le
+   mette sistematicamente in minoranza: il box usciva **90 mm invece di 80** e
+   il volume non si stringeva mai. Sostituita con una tolleranza in **numero
+   assoluto di viste** (`max_outlier_views`, default 0 = intersezione stretta).
+   La robustezza agli outlier si ottiene escludendo il fotogramma intero, non
+   ammettendo dissenso su ogni voxel. Con una silhouette completamente sbagliata:
+   in modalità stretta la ricostruzione fallisce con errore esplicito
+   (meglio che una mesh vuota), con tolleranza 1 l'oggetto sopravvive.
+
+2. **«Elevazione 30–45°» come guida di cattura.** Non basta per l'altezza.
+   Misurato sul box da 30 mm, al variare dell'elevazione **più bassa** usata:
+
+   | elevazione minima | 30° | 25° | 20° | 15° | 12° | 10° | 8° |
+   |---|---|---|---|---|---|---|---|
+   | altezza ricostruita | 38 | 36 | 34 | 33 | 32 | 31 | 30 |
+
+   Il motivo è geometrico: da 38° un punto sospeso sopra il centro dell'oggetto
+   si proietta comunque dentro la silhouette in **ogni** vista dell'anello, e
+   nessuna lo può tagliare. Solo le viste quasi a filo del piano vedono il
+   profilo. Da qui `height_uncertainty_mm(footprint, min_elevation)` ≈
+   `r · tan(e)`: l'incertezza viene **dichiarata all'utente** invece di
+   spacciare per esatta una misura che non lo è.
+
+   Questo è anche il compromesso centrale della funzionalità: le viste basse
+   servono per l'altezza ma sono quelle in cui l'oggetto si staglia contro la
+   stanza invece che contro il tappetino, dove la segmentazione è difficile.
+   Per questo i pixel **incerti non scavano** (test dedicato).
+
+### Altri difetti trovati e corretti
+
+- `cv2.fillPoly` su più poligoni insieme applica la regola pari-dispari: le
+  facce davanti e dietro dei solidi di prova si annullavano e le silhouette
+  uscivano quasi vuote (2 816 px invece di 49 838). Si riempie un triangolo
+  per volta.
+- `cv2.findContours` restituisce (colonna, riga): l'impronta usciva con gli
+  assi scambiati, cioè ruotata di 90°.
+
+Test: 64 verdi in totale.
+
 ## Prossimo passo — M3
 
 QR di pairing già servito da `/api/scan/qr/{id}.svg`. Manca la pagina mobile
 dentro la SPA (attivata da `?scan=<id>` con token nel fragment), la cattura
 universale con `<input type="file" capture="environment">` e l'upload guidato
-con riconnessione.
+con riconnessione. Poi M4 (quality gate, che deve pretendere viste basse),
+M5 (segmentazione multi-vista con la regola dei pixel incerti) e M7
+(integrazione col bin, che è già dimostrata funzionante da
+`test_footprint_feeds_the_bin_generator`).

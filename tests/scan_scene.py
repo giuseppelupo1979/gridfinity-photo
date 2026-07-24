@@ -80,11 +80,15 @@ def render_mat(spec, rvec, tvec, K, size=(IMAGE_W, IMAGE_H), px_per_mm=MAT_PX_PE
 
 def render_silhouette(mesh_points, faces, rvec, tvec, K, size=(IMAGE_W, IMAGE_H)):
     """Silhouette binaria di un solido: proietta i triangoli e li riempie.
-    Matematica pura, nessun renderer: il risultato è esatto e deterministico."""
+    Matematica pura, nessun renderer: il risultato è esatto e deterministico.
+
+    Un triangolo per volta: `fillPoly` su più poligoni insieme applica la regola
+    pari-dispari, e le facce davanti e dietro si cancellerebbero a vicenda.
+    """
     pts = project_points(mesh_points, rvec, tvec, K)
     mask = np.zeros((size[1], size[0]), np.uint8)
-    tri = pts[faces].astype(np.int32)
-    cv2.fillPoly(mask, tri, 255)
+    for tri in pts[faces].astype(np.int32):
+        cv2.fillConvexPoly(mask, tri, 255)
     return mask
 
 
