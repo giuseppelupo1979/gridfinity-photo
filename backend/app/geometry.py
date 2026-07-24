@@ -37,9 +37,12 @@ def cyl(radius,z0,z1,x,y):
     m=cylinder(radius=radius,height=z1-z0,sections=48); m.apply_translation((x,y,(z0+z1)/2)); return m
 
 
-def wall_scoop(radius, length, axis, center):
-    # capsula orizzontale: scasso dita di lunghezza finita lungo la parete
-    m=trimesh.creation.capsule(height=length,radius=radius,count=[24,24])
+def wall_scoop(radius, width, axis, center):
+    """Scasso dita: `width` è l'ingombro TOTALE lungo la parete. La capsula aggiunge due
+    calotte di raggio r alla parte cilindrica, quindi va scontata o l'incavo esce
+    largo width+2r."""
+    radius=min(radius,width/2)
+    m=trimesh.creation.capsule(height=max(.01,width-2*radius),radius=radius,count=[24,24])
     rotation=(0,1,0) if axis=="x" else (1,0,0)
     m.apply_transform(trimesh.transformations.rotation_matrix(math.pi/2,rotation))
     m.apply_translation(center); return m
@@ -135,6 +138,7 @@ def build_mesh(outline, p):
         col=i%cols; row=i//cols
         placements.append(((col-(cols-1)/2)*(bw+4),(row-(rows-1)/2)*(bd+4)))
     top=h+2
+    scallops=[]
     for x,y in placements:
         cut=affinity.translate(pocket,x,y)
         if p.top_extra_mm:
@@ -155,6 +159,19 @@ def build_mesh(outline, p):
                 pads=[box(x-p.pad_size_mm/2,miny,x+p.pad_size_mm/2,maxy)]
             for pad in pads:
                 if not pad.is_empty: solid=boolean("union",[solid,prism(pad,floor-.1,pad_top)])
+        if p.finger_scallops!="none":
+            # l'incavo va sulle pareti DI QUESTA tasca: serve a raggiungere l'oggetto con le dita,
+            # quindi segue la cavità e non il perimetro del modulo
+            minx,miny,maxx,maxy=cut.bounds
+            # profondità oltre il raggio metterebbe l'asse sotto la sommità: sottosquadro
+            # non stampabile, quindi la si limita al raggio
+            axis_z=h+p.scallop_radius_mm-min(p.scallop_depth_mm,p.scallop_radius_mm)
+            if p.finger_scallops in ("long","both"):
+                length=min(p.scallop_width_mm,maxx-minx)
+                scallops+=[wall_scoop(p.scallop_radius_mm,length,"x",((minx+maxx)/2,yy,axis_z)) for yy in (miny,maxy)]
+            if p.finger_scallops in ("short","both"):
+                length=min(p.scallop_width_mm,maxy-miny)
+                scallops+=[wall_scoop(p.scallop_radius_mm,length,"y",(xx,(miny+maxy)/2,axis_z)) for xx in (minx,maxx)]
     if p.magnets or p.screws:
         holes=[]
         for cx,cy in centers:
@@ -173,16 +190,10 @@ def build_mesh(outline, p):
         void=loft([(h-.01,outw-5.4,outd-5.4,1.05),(h+.8,outw-3.8,outd-3.8,1.85),
                    (h+2.6,outw-3.8,outd-3.8,1.85),(h+4.76,outw+.5,outd+.5,4)])
         solid=boolean("union",[solid,boolean("difference",[ring,void])])
-    if p.finger_scallops!="none":
-        axis_z=h+p.scallop_radius_mm-p.scallop_depth_mm
-        cuts=[]
-        if p.finger_scallops in ("long","both"):
-            length=min(p.scallop_width_mm,outw-8)
-            cuts+=[wall_scoop(p.scallop_radius_mm,length,"x",(0,y,axis_z)) for y in (-outd/2,outd/2)]
-        if p.finger_scallops in ("short","both"):
-            length=min(p.scallop_width_mm,outd-8)
-            cuts+=[wall_scoop(p.scallop_radius_mm,length,"y",(x,0,axis_z)) for x in (-outw/2,outw/2)]
-        solid=boolean("difference",[solid]+cuts)
+    # dopo lo stacking lip: l'incavo deve attraversare anche il bordo di impilamento,
+    # che altrimenti richiuderebbe sopra il dito
+    if scallops:
+        solid=boolean("difference",[solid]+scallops)
     if p.label_tab!="none":
         width=outw-8 if p.label_tab=="full" else min(38,outw/2-3)
         x=0 if p.label_tab=="full" else (-outw/2+width/2+3 if p.label_tab=="left" else outw/2-width/2-3)

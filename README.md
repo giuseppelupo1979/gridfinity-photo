@@ -139,7 +139,11 @@ Motore solido su **trimesh + Manifold** (booleane robuste) e **Shapely** (2D).
   6. magneti Ø6,5×2,4 ± smusso conico, viti Ø3×6, foro espulsione;
   7. **stacking lip**: anello col profilo speculare del piede (+0,5 mm di gioco), così
      il bin sopra si centra davvero;
-  8. scassi dita come capsule di lunghezza finita sulle pareti scelte;
+  8. scassi dita: incavi ricavati sui bordi **di ogni cavità** (non sul perimetro del
+     modulo, che non darebbe accesso all'oggetto), tagliati dopo lo stacking lip così
+     l'incavo attraversa anche il bordo di impilamento. `scallop_width_mm` è l'ingombro
+     totale lungo la parete (le calotte della capsula vengono scontate) e la profondità
+     è limitata al raggio per non generare sottosquadri;
   9. linguetta etichetta **verso l'interno** (mai oltre il footprint: romperebbe il
      passo 42 mm);
   10. testo inciso sulla parete frontale;
@@ -235,6 +239,12 @@ Ogni controllo ha un'icona **ⓘ** con la spiegazione contestuale. In sintesi:
 4. **03 · Parametri** — griglia, altezza, gioco, quota pavimento, smussi, cavità,
    supporti, scassi dita, etichetta, testo inciso, magneti/viti, stacking lip, base
    lite. Rigenerazione automatica con debounce.
+
+   Gli **scassi dita** si ricavano sui bordi della cavità, per arrivare con le dita
+   all'oggetto; con più cavità ognuna ha i suoi. Misure di riferimento: un indice è
+   largo circa 19 mm, quindi **22–26 mm di larghezza** stanno comodi per un dito,
+   40 mm e oltre per due. La profondità viene limitata al raggio: oltre si creerebbe
+   un sottosquadro non stampabile.
 5. **Download** — STL (stampa), 3MF (unità già dichiarate), Ricetta (JSON per
    riprodurre/modificare il modello in seguito).
 

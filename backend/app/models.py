@@ -36,9 +36,10 @@ class BinParams(BaseModel):
     pad_size_mm: float = Field(12, ge=2, le=50)
     pad_height_mm: float = Field(4, ge=0, le=30)
     finger_scallops: Literal["none", "long", "short", "both"] = "none"
-    scallop_radius_mm: float = Field(18, ge=2, le=60)
-    scallop_depth_mm: float = Field(8, ge=0, le=100)
-    scallop_width_mm: float = Field(30, ge=5, le=150)
+    # misure da dito: indice ~19 mm di larghezza
+    scallop_radius_mm: float = Field(11, ge=2, le=40)
+    scallop_depth_mm: float = Field(9, ge=0, le=40)
+    scallop_width_mm: float = Field(24, ge=8, le=150)
     through_hole_mm: float = Field(0, ge=0, le=50)
     label_tab: Literal["none", "left", "right", "full"] = "none"
     label_height_mm: float = Field(8, ge=2, le=30)

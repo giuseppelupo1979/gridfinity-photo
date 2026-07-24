@@ -94,6 +94,53 @@ def test_cavity_layout_changes_minimum_grid():
     assert need("auto")==(5,2)
 
 
+def test_scallops_follow_the_cavity_not_the_module():
+    # tasca 81x41 dentro un modulo 4x3 (167.5 x 125.5): bordi cavità e bordi modulo
+    # sono ben distinti, così un incavo sul posto sbagliato è rilevabile
+    p=BinParams(grid_x=4,grid_y=3,height_z=4,magnets=False,finger_scallops="long",
+                scallop_radius_mm=18,scallop_depth_mm=8,scallop_width_mm=40)
+    m,_=build_mesh(OUTLINE,p)
+    assert m.is_watertight
+    edge_y=(40+2*p.clearance_mm)/2          # bordo della tasca
+    top_z=28-2                              # appena sotto la sommità
+    assert not material_at(m,0,edge_y+3,top_z), "nessun incavo sul bordo della cavità"
+    assert material_at(m,0,125.5/2-3,top_z), "incavo scavato sulla parete esterna del modulo"
+
+
+def test_scallop_width_is_the_real_width():
+    # la capsula aggiunge due calotte di raggio r: senza scontarle l'incavo usciva
+    # largo width+2r (con i vecchi default: 30 chiesti, 66 reali)
+    w=24
+    p=BinParams(grid_x=4,grid_y=3,height_z=4,magnets=False,finger_scallops="long",
+                scallop_width_mm=w,scallop_radius_mm=11,scallop_depth_mm=9)
+    m,_=build_mesh(OUTLINE,p)
+    edge_y=(40+2*p.clearance_mm)/2+2      # dentro la parete, appena oltre il bordo tasca
+    assert not material_at(m,0,edge_y,26)             # centro dell'incavo: scavato
+    assert material_at(m,w/2+6,edge_y,26)             # oltre la larghezza chiesta: pieno
+    assert material_at(m,-(w/2+6),edge_y,26)
+
+
+def test_scallop_depth_never_undercuts():
+    # profondità > raggio metterebbe l'asse sotto la sommità creando un sottosquadro
+    p=BinParams(grid_x=4,grid_y=3,height_z=4,magnets=False,finger_scallops="long",
+                scallop_radius_mm=10,scallop_depth_mm=40)
+    m,_=build_mesh(OUTLINE,p)
+    assert m.is_watertight
+    edge_y=(40+2*p.clearance_mm)/2+2
+    assert material_at(m,0,edge_y,28-12), "incavo sceso oltre il raggio: sottosquadro"
+
+
+def test_each_cavity_gets_its_own_scallops():
+    p=BinParams(grid_x=5,grid_y=2,height_z=4,magnets=False,cavity_count=2,cavity_layout="row",
+                finger_scallops="long",scallop_radius_mm=18,scallop_depth_mm=8,scallop_width_mm=40)
+    m,_=build_mesh(OUTLINE,p)
+    assert m.is_watertight
+    off=(80+2*p.clearance_mm+4)/2           # centro di ciascuna cavità
+    edge_y=(40+2*p.clearance_mm)/2
+    for cx in (-off,off):
+        assert not material_at(m,cx,edge_y+3,26), f"cavità in x={cx} senza incavo"
+
+
 def test_grid_too_small_reports_minimum():
     with pytest.raises(GridTooSmall) as exc:
         build_mesh(OUTLINE,BinParams(grid_x=3,grid_y=2,height_z=4,cavity_count=2))
