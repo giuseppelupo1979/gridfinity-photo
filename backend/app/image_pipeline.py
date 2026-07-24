@@ -155,10 +155,11 @@ def exif_distance(data, image_width, sheet_width_px, sheet_width_mm, fallback):
         f35 = exif.get(41989) or exif.get_ifd(0x8769).get(41989)
         if f35:
             fpx = float(f35) * image_width / 36
-            return fpx * sheet_width_mm / sheet_width_px, {"focal_35mm": float(f35)}
+            # float(): sheet_width_px arriva da np.linalg.norm, i suoi scalari non sono serializzabili in JSON
+            return float(fpx * sheet_width_mm / sheet_width_px), {"focal_35mm": float(f35)}
     except Exception:
         pass
-    return fallback, {}
+    return float(fallback), {}
 
 
 def analyze_bytes(data, options):
@@ -169,7 +170,7 @@ def analyze_bytes(data, options):
     mask = segment_object(rect, options.shadow_sensitivity)
     sheet_width_px = (np.linalg.norm(quad[1]-quad[0]) + np.linalg.norm(quad[2]-quad[3])) / 2
     distance, exif = exif_distance(data, image.shape[1], sheet_width_px, 210 if portrait else 297, options.distance_mm)
-    scale = max(.1, (distance-options.object_height_mm)/distance) if options.parallax_enabled else 1
+    scale = float(max(.1, (distance-options.object_height_mm)/distance)) if options.parallax_enabled else 1.0
     outline = outline_from_mask(mask, options.simplify_mm, options.shape_mode, options.smooth, scale, options.corner_radius_mm)
     aid = uuid.uuid4().hex
     ANALYSES[aid] = AnalysisState(rect, mask, portrait, options, scale)

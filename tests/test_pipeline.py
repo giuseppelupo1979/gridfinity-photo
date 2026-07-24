@@ -1,4 +1,4 @@
-import io
+import io, json
 import cv2, numpy as np, pytest
 from PIL import Image
 from shapely.geometry import Polygon
@@ -20,6 +20,16 @@ def synthetic(perspective=False):
         canvas[150:1635,175:1225]=sheet; corners=[[175,150],[1224,150],[1224,1634],[175,1634]]
     ok,data=cv2.imencode(".png",canvas); assert ok
     return data.tobytes(),corners
+
+
+def synthetic_jpeg_with_exif(focal_35mm=28):
+    """Come synthetic(), ma JPEG con FocalLengthIn35mmFilm nella sub-IFD Exif:
+    è dove lo scrivono le fotocamere dei telefoni, e attiva il calcolo EXIF della distanza."""
+    data,corners=synthetic(False)
+    im=Image.open(io.BytesIO(data)).convert("RGB")
+    exif=Image.Exif(); exif.get_ifd(0x8769)[41989]=focal_35mm
+    buf=io.BytesIO(); im.save(buf,"JPEG",quality=95,exif=exif)
+    return buf.getvalue(),corners
 
 
 @pytest.mark.parametrize("perspective,tolerance",[(False,.5),(True,.8)])
@@ -54,6 +64,18 @@ def test_outline_not_mirrored():
     # con la specchiatura sarebbe il lato lungo pieno del rettangolo (centrato)
     assert max(xs)-min(xs)<30
     assert np.mean(xs)<poly.centroid.x-5
+
+
+def test_analyze_response_is_json_serialisable_with_exif():
+    # Regressione: con l'EXIF la distanza usciva da np.linalg.norm come numpy.float32,
+    # che FastAPI non sa serializzare -> 500 su ogni foto scattata col telefono.
+    data,corners=synthetic_jpeg_with_exif()
+    result=analyze_bytes(data,AnalyzeOptions(corners=corners,object_height_mm=30,shadow_sensitivity=0))
+    assert result["exif"]=={"focal_35mm":28.0}, "EXIF non letto: il test non copre il ramo che regredisce"
+    assert result["parallax_scale"]<1, "parallasse non applicata: distanza EXIF non usata"
+    json.dumps(result)  # solleva TypeError su qualsiasi scalare numpy rimasto
+    for key in ("distance_mm","parallax_scale","area_mm2","mm_per_px"):
+        assert type(result[key]) is float, f"{key} non è un float Python: {type(result[key])}"
 
 
 def test_corners_require_four():
