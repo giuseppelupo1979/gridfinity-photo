@@ -117,3 +117,7 @@ header .credit strong{color:#172126;font-weight:700}
 .scanlan{font-size:11px;color:#8a5a00;background:#fff6e5;border:1px solid #e8d5a8;border-radius:9px;padding:9px 11px;max-width:230px;line-height:1.5}
 .scanlan code{display:block;margin-top:5px;font-size:11px;color:#172126;background:#fff;padding:4px 6px;border-radius:5px}
 .scanprivacy{display:block;margin-top:3px;font-size:10px;color:#8a8f8c}
+.mguide{padding:12px 14px}
+.mguidetoggle{width:100%;min-height:44px;border:0;background:none;font-size:14px;font-weight:700;color:#172126;text-align:left;cursor:pointer;padding:0}
+.mguide ol{margin:10px 0 0;padding-left:20px;display:grid;gap:7px;font-size:13px;line-height:1.45;color:#3a4245}
+.mguide strong{color:#172126}

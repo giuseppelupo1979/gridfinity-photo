@@ -69,11 +69,12 @@ export const scanApi = {
          { method: "POST", headers: { "Content-Type": "application/json" },
            body: JSON.stringify({ measured_mm }) }),
 
-  upload: (id: string, token: string, file: File | Blob, frameId: string):
+  upload: (id: string, token: string, file: File | Blob, frameId: string,
+           extra: Record<string, unknown> = {}):
     Promise<{ accepted: boolean; reasons: string[]; next_hint: string; session: Session }> => {
     const form = new FormData();
     form.append("image", file, "scatto.jpg");
-    form.append("meta", JSON.stringify({ frame_id: frameId }));
+    form.append("meta", JSON.stringify({ frame_id: frameId, ...extra }));
     return call(`/api/scan/sessions/${id}/frames`, token, { method: "POST", body: form });
   },
 
@@ -101,10 +102,24 @@ export const scanApi = {
   },
 };
 
-/** Il token arriva nel fragment (#t=...): si legge una volta e si toglie dalla barra. */
-export function tokenFromHash(): string | null {
+/** Il token arriva nel fragment (#t=...) e viene tolto subito dalla barra, perché
+ *  resterebbe nella cronologia. Va però conservato per la durata della scheda: senza,
+ *  un semplice aggiornamento della pagina obbligherebbe a riscansionare il QR.
+ *  sessionStorage non finisce in nessun URL e muore alla chiusura della scheda. */
+export function tokenFromHash(sessionId?: string | null): string | null {
+  const key = `gfscan:${sessionId || sessionFromQuery() || ""}`;
   const match = /(?:^|[#&])t=([^&]+)/.exec(location.hash || "");
-  return match ? decodeURIComponent(match[1]) : null;
+  if (match) {
+    const token = decodeURIComponent(match[1]);
+    try { sessionStorage.setItem(key, token); } catch { /* modalità privata */ }
+    return token;
+  }
+  try { return sessionStorage.getItem(key); } catch { return null; }
+}
+
+/** Dimentica il token della scheda: usato quando la sessione viene chiusa. */
+export function forgetToken(sessionId: string) {
+  try { sessionStorage.removeItem(`gfscan:${sessionId}`); } catch { /* niente da fare */ }
 }
 
 export function sessionFromQuery(): string | null {

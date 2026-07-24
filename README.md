@@ -330,17 +330,36 @@ l'altezza senza calibro. Il flusso «foto singola» resta invariato e disponibil
    telefono collegato alla **stessa rete Wi‑Fi**. Non serve installare nulla:
    il QR porta all'indirizzo di rete del computer, non a `localhost`.
 
-### Cattura
+### Cattura: quali foto scattare
 
 Il telefono chiede prima di misurare col righello il segmento da 100 mm stampato
 sul tappetino: è l'unico modo di conoscere la scala di stampa (vedi *Limiti*).
-Poi si scatta girando attorno all'oggetto, appoggiato nella zona centrale. Dopo
-ogni foto l'app dice se è stata accettata, altrimenti perché no, e indica da dove
-scattare la prossima.
+Le stesse istruzioni che seguono sono ripetute sul telefono, sotto «Come scattare».
 
-Copertura consigliata: **8–16 foto**, almeno 8 settori attorno all'oggetto e
-**qualche foto quasi a filo del tavolo** — quelle basse sono le uniche che
-misurano davvero l'altezza.
+1. **Oggetto al centro** del tappetino, dentro il rettangolo tratteggiato.
+   Da qui in poi **non spostarlo più**: la posizione sul foglio è il riferimento
+   comune a tutte le foto.
+2. **Tutto il foglio nell'inquadratura**, marker compresi. Ne bastano due visibili
+   perché la foto valga, ma con tutto il foglio dentro la posa è più precisa.
+3. **Gira attorno all'oggetto**, non ruotare il tappetino. Sposta il telefono di
+   circa un passo per volta: **8–16 foto** in tutto, coprendo tutti i lati.
+4. **Metà foto dall'alto** (telefono inclinato di ~45°) e **metà quasi a filo del
+   tavolo**. Questa è la regola che conta di più: le foto basse sono le uniche che
+   misurano l'altezza, perché solo da lì si vede il profilo dell'oggetto contro lo
+   sfondo. Con sole foto dall'alto l'altezza esce sovrastimata (vedi *Limiti*).
+5. **Una foto dall'alto a picco** completa la copertura.
+6. **Luce diffusa**, niente ombre nette; telefono fermo e **senza zoom**.
+
+Dopo ogni scatto l'app dice se è stato accettato, altrimenti perché no
+(«foto mossa o sfocata», «tappetino non inquadrato», «vista già acquisita») e
+indica da dove scattare il prossimo. L'anello in cima mostra i settori già coperti
+e avvisa finché manca una vista bassa.
+
+Le foto vengono **ridotte sul telefono** prima dell'invio (lato lungo 2400 px): una
+foto da 48 megapixel dell'iPhone passa da ~10 MB a poche centinaia di kB, senza
+perdita di precisione misurabile. La lunghezza focale viene letta dai dati EXIF
+**prima** della riduzione, perché serve alla ricostruzione e il ridimensionamento
+nel browser cancella l'EXIF.
 
 ### Risultato
 

@@ -232,3 +232,42 @@ def test_unknown_session_is_404_not_500(client):
     assert r.status_code == 404 and r.json()["code"] == "session_not_found"
     bad = client.get("/api/scan/sessions/non-un-id", headers={"X-Scan-Token": "x"})
     assert bad.status_code == 404
+
+
+def test_huge_phone_photo_is_resized_not_rejected(client):
+    """Un iPhone recente scatta a 48 megapixel: rifiutare significava rifiutare ogni
+    foto. Il server ridimensiona e conserva la focale letta prima della ricodifica."""
+    sid, token, _ = new_session(client)
+    # sfumatura con un po' di grana: comprime come una foto vera (~5 MB a 48 Mpx),
+    # non come rumore puro che è il caso peggiore irrealistico
+    rng = np.random.default_rng(3)
+    gradient = np.linspace(0, 255, 8000, dtype=np.float32)[None, :, None]
+    arr = np.repeat(np.repeat(gradient, 6000, axis=0), 3, axis=2)
+    arr = np.clip(arr + rng.normal(0, 6, arr.shape), 0, 255).astype(np.uint8)
+    big = Image.fromarray(arr)
+    exif = Image.Exif(); exif.get_ifd(0x8769)[41989] = 26
+    buf = io.BytesIO(); big.save(buf, "JPEG", quality=80, exif=exif)
+    assert big.size[0] * big.size[1] > 45_000_000
+
+    r = upload(client, sid, token, "enorme", buf.getvalue())
+    assert r.status_code == 200, r.text
+    frame = r.json()["frame"]
+    limit = scan_api.STORE.limits.store_long_side_px
+    assert max(frame["quality"]["width"], frame["quality"]["height"]) == limit
+    assert frame["focal_35mm"] == 26.0, "la focale EXIF va letta prima di ridurre"
+    stored = scan_api.STORE.frames_dir(sid) / frame["filename"]
+    assert stored.stat().st_size < 2 * 1024 * 1024, "lo scatto salvato è ancora enorme"
+
+
+def test_focal_can_arrive_in_the_metadata(client):
+    """Il client riduce la foto nel browser, e il canvas cancella l'EXIF: la focale
+    viene quindi dichiarata a parte nei metadati."""
+    sid, token, _ = new_session(client)
+    r = client.post(f"/api/scan/sessions/{sid}/frames", headers={"X-Scan-Token": token},
+                    files={"image": ("x.jpg", photo(), "image/jpeg")},
+                    data={"meta": json.dumps({"frame_id": "m", "focal_35mm": 28})})
+    assert r.json()["frame"]["focal_35mm"] == 28.0
+    r2 = client.post(f"/api/scan/sessions/{sid}/frames", headers={"X-Scan-Token": token},
+                     files={"image": ("y.jpg", photo(), "image/jpeg")},
+                     data={"meta": json.dumps({"frame_id": "assurda", "focal_35mm": 9999})})
+    assert r2.json()["frame"]["focal_35mm"] is None, "valori assurdi vanno ignorati"

@@ -1,6 +1,7 @@
 import React, {useEffect, useRef, useState} from "react";
 import {ScanApiError, Session, scanApi, sessionFromQuery, tokenFromHash} from "./api";
 import {SECTORS, cameraCapability, coveredSectors} from "./coverage";
+import {prepareShot} from "./image";
 
 /** Anello dei settori: mostra a colpo d'occhio da dove si è già scattato. */
 function OrbitRing({covered, sectors = SECTORS}: {covered: number[]; sectors?: number}) {
@@ -26,7 +27,7 @@ function OrbitRing({covered, sectors = SECTORS}: {covered: number[]; sectors?: n
 
 export default function MobileScan() {
   const id = sessionFromQuery()!;
-  const [token] = useState(() => tokenFromHash());
+  const [token] = useState(() => tokenFromHash(id));
   const [session, setSession] = useState<Session | null>(null);
   const [phase, setPhase] = useState<"connessione" | "tappetino" | "cattura">("connessione");
   const [message, setMessage] = useState("Collegamento al computer…");
@@ -34,6 +35,7 @@ export default function MobileScan() {
   const [busy, setBusy] = useState(false);
   const [lastReasons, setLastReasons] = useState<string[]>([]);
   const [ruler, setRuler] = useState("100");
+  const [guide, setGuide] = useState(true);
   const input = useRef<HTMLInputElement>(null);
   const capability = useRef(cameraCapability()).current;
 
@@ -70,7 +72,12 @@ export default function MobileScan() {
     if (!token) return;
     setBusy(true); setLastReasons([]);
     try {
-      const result = await scanApi.upload(id, token, file, `${Date.now()}`);
+      // Un iPhone recente scatta a 48 megapixel: senza ridurre, ogni foto pesa
+      // una decina di MB e il server la rifiuta. La focale va letta prima, perché
+      // il ridimensionamento su canvas cancella l'EXIF.
+      const shot = await prepareShot(file);
+      const result = await scanApi.upload(id, token, shot.blob, `${Date.now()}`,
+                                          shot.focal35 ? {focal_35mm: shot.focal35} : {});
       setSession(result.session);
       setLastReasons(result.accepted ? [] : result.reasons);
       setMessage(result.accepted ? result.next_hint || "Scatto acquisito."
@@ -126,6 +133,29 @@ export default function MobileScan() {
 
       {phase === "cattura" && (
         <>
+          <div className="mcard mguide">
+            <button className="mguidetoggle" onClick={() => setGuide(g => !g)}
+                    aria-expanded={guide}>
+              Come scattare {guide ? "▲" : "▼"}
+            </button>
+            {guide && (
+              <ol>
+                <li><strong>Oggetto al centro</strong> del tappetino, dentro il
+                  rettangolo tratteggiato. Non spostarlo più fino alla fine.</li>
+                <li><strong>Tutto il foglio nell'inquadratura</strong>, marker compresi:
+                  se ne vede almeno due, la foto vale.</li>
+                <li><strong>Gira attorno all'oggetto</strong> spostandoti di circa un
+                  passo per volta, 8–16 foto in tutto. Non ruotare il tappetino: giri tu.</li>
+                <li><strong>Metà foto dall'alto</strong> (inclinato ~45°) e
+                  <strong> metà quasi a filo del tavolo</strong>: le foto basse sono le
+                  uniche che misurano l'altezza.</li>
+                <li>Una foto <strong>dall'alto a picco</strong> chiude la copertura.</li>
+                <li>Luce diffusa, niente ombre nette; tieni fermo il telefono e non
+                  usare lo zoom.</li>
+              </ol>
+            )}
+          </div>
+
           <div className="mcard mring">
             <OrbitRing covered={covered}/>
             <div>

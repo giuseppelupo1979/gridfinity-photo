@@ -188,7 +188,8 @@ async def upload_frame(sid: str, image: UploadFile = File(...), meta: str = Form
     try:
         session = _auth(sid, x_scan_token)
         try:
-            frame_id = str(json.loads(meta).get("frame_id") or "")
+            parsed_meta = json.loads(meta)
+            frame_id = str(parsed_meta.get("frame_id") or "")
         except json.JSONDecodeError:
             raise ScanError(422, "invalid_metadata", "Metadati dello scatto non validi.", "")
         if not frame_id:
@@ -196,6 +197,14 @@ async def upload_frame(sid: str, image: UploadFile = File(...), meta: str = Form
                             "Riprova a scattare.")
         data = await image.read()
         frame = store().add_frame(session, frame_id, data)
+        # la focale può arrivare dal client, che legge l'EXIF prima di ridurre lo
+        # scatto: dopo il ridimensionamento nel browser l'EXIF non esiste più
+        if not frame.focal_35mm:
+            try:
+                declared = float(parsed_meta.get("focal_35mm") or 0)
+                frame.focal_35mm = declared if 3 < declared < 200 else None
+            except (TypeError, ValueError):
+                frame.focal_35mm = None
         # posa e qualità fuori dall'event loop: sono decine di millisecondi di CPU
         pose, quality = await run_in_threadpool(
             _analyse, session, store().frames_dir(session.id) / frame.filename,

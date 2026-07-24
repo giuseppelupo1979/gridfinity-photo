@@ -14,9 +14,13 @@ FrameState = Literal["accepted", "rejected", "excluded"]
 class ScanLimits(BaseModel):
     """Limiti configurabili, esposti al client così la pagina mobile può adeguarsi."""
     max_frames: int = 20
-    max_file_bytes: int = 8 * 1024 * 1024
-    max_pixels: int = 12_000_000
-    min_short_side_px: int = 1080
+    # Un iPhone recente scatta a 48 megapixel: rifiutare a 12 significava rifiutare
+    # ogni foto. Il server ora ridimensiona invece di respingere, e i limiti servono
+    # solo a fermare invii assurdi.
+    max_file_bytes: int = 30 * 1024 * 1024
+    max_pixels: int = 60_000_000
+    store_long_side_px: int = 2400     # oltre non migliora la posa, e costa RAM
+    min_short_side_px: int = 700
     session_ttl_s: int = 1800          # 30 min di inattività
     data_ttl_s: int = 86400            # cancellazione dati dopo 24 h
 

@@ -52,6 +52,16 @@ def normalise_image(data: bytes, limits: ScanLimits):
         raise ScanError(413, "frame_too_large", f"Immagine da {w}×{h} pixel: troppo grande.",
                         f"Il limite è {limits.max_pixels//1_000_000} megapixel.")
     focal_35mm = read_focal_35mm(data)      # va letta prima: la ricodifica perde l'EXIF
+
+    # Ridimensiona invece di rifiutare: oltre ~2400 px di lato lungo la posa non
+    # migliora, mentre la memoria e il tempo di elaborazione crescono col quadrato.
+    # Il client di norma riduce già, ma un invio diretto non deve fallire per questo.
+    longest = max(w, h)
+    if longest > limits.store_long_side_px:
+        scale = limits.store_long_side_px / longest
+        img = img.resize((max(1, round(w * scale)), max(1, round(h * scale))),
+                         Image.LANCZOS)
+        w, h = img.size
     out = io.BytesIO()
     img.save(out, "JPEG", quality=90)
     return out.getvalue(), w, h, focal_35mm
