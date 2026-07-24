@@ -121,3 +121,33 @@ header .credit strong{color:#172126;font-weight:700}
 .mguidetoggle{width:100%;min-height:44px;border:0;background:none;font-size:14px;font-weight:700;color:#172126;text-align:left;cursor:pointer;padding:0}
 .mguide ol{margin:10px 0 0;padding-left:20px;display:grid;gap:7px;font-size:13px;line-height:1.45;color:#3a4245}
 .mguide strong{color:#172126}
+.massist{display:grid;gap:12px}
+.massisthead{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.massisthead>div{display:grid;gap:2px}
+.massisthead small{font-size:11px;color:#687175;line-height:1.35}
+.mswitch{display:flex;align-items:center;gap:5px;font-size:11px;font-weight:700;white-space:nowrap}
+.mswitch input{accent-color:#ed684b;width:18px;height:18px}
+.mlive{position:relative;overflow:hidden;border-radius:12px;background:#10191c;aspect-ratio:4/3}
+.mlive video{width:100%;height:100%;display:block;object-fit:cover}
+.mlive::after{content:"";position:absolute;inset:8%;border:2px dashed #ffffffa8;border-radius:10px;pointer-events:none}
+.mlivestate{position:absolute;z-index:1;left:50%;bottom:10px;transform:translateX(-50%);max-width:90%;background:#172126dd;color:#fff;border-radius:99px;padding:7px 11px;font-size:11px;font-weight:700;white-space:nowrap}
+.mlivestate.ready{background:#2e7d55e8}
+.mchecks{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+.mchecks span{border:1px solid #d6d1c8;background:#fff;color:#777;border-radius:8px;padding:7px;font-size:11px}
+.mchecks span.ok{border-color:#9bcbb1;background:#edf8f2;color:#246b48;font-weight:700}
+.mmanual{min-height:44px;background:#fff;color:#ed684b;border:1px solid #ed684b;font-size:13px}
+.msensorinvite{display:grid;gap:8px;border:1px solid #d7d1c7;background:#fff;border-radius:10px;padding:10px}
+.msensorinvite p{display:grid;gap:2px;font-size:11px;margin:0}
+.msensorinvite small{font-size:10px;color:#8a6a42;line-height:1.4}
+.msensorbtn{min-height:42px;border:1px solid #467f91;background:#eef7f9;color:#285d6d;border-radius:9px;font-size:12px;font-weight:700;cursor:pointer}
+.msensorbtn:disabled{opacity:.55}
+.msensors{display:grid;gap:7px}
+.msensorvalues{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.msensorvalues span{display:grid;background:#fff;border:1px solid #d7d1c7;border-radius:8px;padding:7px}
+.msensorvalues small{font-size:9px;color:#777}
+.msensorvalues b{font-size:11px}
+.msensorvalues span.ok{border-color:#9bcbb1;background:#edf8f2;color:#246b48}
+.msensorvalues span.moving{border-color:#e2b59f;background:#fff3ed;color:#a44931}
+.msensors p{display:grid;grid-template-columns:75px 1fr;gap:7px;margin:0;padding:7px 9px;border-left:3px solid #ed684b;background:#fff;border-radius:0 8px 8px 0;font-size:11px}
+.msensors p.ok{border-left-color:#4caf7d;background:#edf8f2}
+.msensors p strong{font-size:10px}

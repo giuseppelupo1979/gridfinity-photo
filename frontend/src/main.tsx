@@ -64,6 +64,10 @@ function App(){
  function useScan(outline:number[][],heightMm:number){
   // l'impronta della scansione entra dove entrerebbe quella della foto: da qui in
   // poi il generatore del bin non sa (e non deve sapere) da dove arriva
+  // La vecchia foto va disattivata prima di aggiornare `acq`: altrimenti l'effetto
+  // che rianalizza la foto sovrascrive la scansione dopo 700 ms.
+  if(source)URL.revokeObjectURL(source);
+  setFile(undefined);setSource("");lastCorners.current=undefined;
   const xs=outline.map(p=>p[0]), ys=outline.map(p=>p[1]);
   setAnalysis({analysis_id:"scan",outline_mm:outline,
    bbox_mm:[+(Math.max(...xs)-Math.min(...xs)).toFixed(2),+(Math.max(...ys)-Math.min(...ys)).toFixed(2)],

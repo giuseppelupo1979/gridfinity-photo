@@ -4,7 +4,7 @@ Il token non passa mai in querystring: uvicorn logga path e query di ogni
 richiesta. Viaggia nel fragment dell'URL del QR (che il browser non invia al
 server) e poi nell'header X-Scan-Token.
 """
-import json
+import copy, json, math
 from pathlib import Path
 from fastapi import APIRouter, File, Form, Header, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -18,6 +18,14 @@ from .scan_sessions import ScanError, ScanStore
 
 router = APIRouter(prefix="/api/scan", tags=["scan"])
 STORE: ScanStore | None = None      # inizializzato da main.py
+
+DUPLICATE_VIEW_REASON = "vista già acquisita: spostati di più"
+
+
+def allowed_outlier_views(consensus: float, frame_count: int) -> int:
+    """Traduce la frazione di consenso nel numero massimo di viste discordanti."""
+    required_agreement = int(math.ceil(consensus * frame_count - 1e-9))
+    return max(0, frame_count - required_agreement)
 
 
 def store() -> ScanStore:
@@ -153,13 +161,17 @@ async def delete_session(sid: str, x_scan_token: str | None = Header(None)):
 @router.post("/sessions/{sid}/pair")
 async def pair(sid: str, req: PairRequest):
     try:
-        session = store().authorize(sid, req.token)
-        if session.paired:
-            raise ScanError(409, "already_paired", "Un telefono è già collegato a questa sessione.",
-                            "Chiudi la pagina sull'altro telefono, o avvia una nuova scansione.")
-        session.paired = True
-        session.state = "paired"
-        store().save(session)
+        store().authorize(sid, req.token)
+
+        def mark_paired(session):
+            if session.paired:
+                raise ScanError(409, "already_paired",
+                                "Un telefono è già collegato a questa sessione.",
+                                "Chiudi la pagina sull'altro telefono, o avvia una nuova scansione.")
+            session.paired = True
+            session.state = "paired"
+
+        session, _ = store().mutate(sid, mark_paired)
         return store().public(session).model_dump()
     except ScanError as exc:
         return _fail(exc)
@@ -169,13 +181,17 @@ async def pair(sid: str, req: PairRequest):
 async def set_mat_scale(sid: str, req: MatScaleRequest, x_scan_token: str | None = Header(None)):
     """La scala di stampa non è ricavabile dalle immagini: la misura l'utente."""
     try:
-        session = _auth(sid, x_scan_token)
+        _auth(sid, x_scan_token)
         try:
-            session.mat_scale_factor = scale_from_ruler(req.measured_mm)
+            factor = scale_from_ruler(req.measured_mm)
         except PoseError as exc:
             return JSONResponse(status_code=422,
                                 content={"code": exc.code, "message": exc.message, "hint": exc.hint})
-        store().save(session)
+
+        def set_scale(session):
+            session.mat_scale_factor = factor
+
+        session, _ = store().mutate(sid, set_scale)
         return {"mat_scale_factor": session.mat_scale_factor,
                 "session": store().public(session).model_dump()}
     except ScanError as exc:
@@ -196,7 +212,7 @@ async def upload_frame(sid: str, image: UploadFile = File(...), meta: str = Form
             raise ScanError(422, "invalid_metadata", "Manca l'identificativo dello scatto.",
                             "Riprova a scattare.")
         data = await image.read()
-        frame = store().add_frame(session, frame_id, data)
+        session, frame = store().add_frame(session, frame_id, data)
         # la focale può arrivare dal client, che legge l'EXIF prima di ridurre lo
         # scatto: dopo il ridimensionamento nel browser l'EXIF non esiste più
         if not frame.focal_35mm:
@@ -209,14 +225,29 @@ async def upload_frame(sid: str, image: UploadFile = File(...), meta: str = Form
         pose, quality = await run_in_threadpool(
             _analyse, session, store().frames_dir(session.id) / frame.filename,
             frame.focal_35mm)
-        frame.pose = pose
-        frame.quality = quality
-        frame.state = "accepted" if pose and not quality.reasons else "rejected"
-        session.coverage = update_coverage(session)
-        session.state = "capturing"
-        store().save(session)
+        # Una vista simile non è corrotta: si conserva come gialla e potrà comunque
+        # contribuire alla robustezza. Restano bloccanti sfocatura, esposizione e posa.
+        blocking = [reason for reason in quality.reasons if reason != DUPLICATE_VIEW_REASON]
+
+        def finish(current):
+            current.intrinsics = session.intrinsics
+            target = next((f for f in current.frames if f.frame_id == frame_id), None)
+            if target is None:
+                raise ScanError(404, "frame_not_found", "Fotogramma non trovato.", "")
+            target.focal_35mm = frame.focal_35mm
+            target.pose = pose
+            target.quality = quality
+            if target.state != "excluded":
+                target.state = "accepted" if pose and not blocking else "rejected"
+            current.coverage = update_coverage(current)
+            current.state = "capturing"
+            return target
+
+        session, frame = store().mutate(sid, finish)
         return {"frame": frame.model_dump(), "accepted": frame.state == "accepted",
-                "reasons": quality.reasons, "next_hint": session.coverage.next_hint,
+                "reasons": blocking, "warnings": [DUPLICATE_VIEW_REASON]
+                if DUPLICATE_VIEW_REASON in quality.reasons else [],
+                "next_hint": session.coverage.next_hint,
                 "session": store().public(session).model_dump()}
     except ScanError as exc:
         return _fail(exc)
@@ -229,6 +260,72 @@ def _analyse(session, path, focal_35mm=None):
     if image is None:
         raise ScanError(415, "invalid_image", "Immagine illeggibile.", "Riprova a scattare.")
     return analyse_frame(image, session, store().limits, focal_35mm=focal_35mm)
+
+
+@router.post("/sessions/{sid}/guide")
+async def guide_frame(sid: str, image: UploadFile = File(...),
+                      x_scan_token: str | None = Header(None)):
+    """Valuta un'anteprima leggera senza salvarla.
+
+    La pagina mobile la chiama durante il video live: soltanto quando posa,
+    nitidezza, luce e novità della vista sono verdi viene acquisita la foto vera.
+    """
+    try:
+        session = _auth(sid, x_scan_token)
+        data = await image.read()
+        if len(data) > 3 * 1024 * 1024:
+            raise ScanError(413, "guide_frame_too_large", "Anteprima troppo grande.",
+                            "Riduci l'anteprima prima di inviarla.")
+        result = await run_in_threadpool(_guide, session, data)
+        return result
+    except ScanError as exc:
+        return _fail(exc)
+
+
+def _guide(session, data):
+    import cv2
+    import numpy as np
+    from .camera_pose import detect_markers, load_mat_spec
+
+    image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        raise ScanError(415, "invalid_image", "Anteprima illeggibile.", "")
+    # L'anteprima è volutamente ridotta: la risoluzione minima si applica soltanto
+    # allo scatto definitivo, non alla guida.
+    limits = store().limits.model_copy(update={"min_short_side_px": 0})
+    preview_session = copy.deepcopy(session)
+    pose, quality = analyse_frame(image, preview_session, limits)
+    ids, _ = detect_markers(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), load_mat_spec())
+    duplicate = DUPLICATE_VIEW_REASON in quality.reasons
+    blocking = [r for r in quality.reasons if r != DUPLICATE_VIEW_REASON]
+    checks = {
+        "markers": {"ok": len(ids) >= 1, "value": len(ids),
+                    "label": f"{len(ids)} marker visibili"},
+        "sharpness": {"ok": not any("sfocata" in r for r in blocking),
+                      "value": quality.sharpness, "label": "telefono fermo"},
+        "exposure": {"ok": not any("bruciata" in r for r in blocking),
+                     "value": quality.exposure_clipped, "label": "luce corretta"},
+        "novel_view": {"ok": pose is not None and not duplicate,
+                       "value": None, "label": "posizione nuova"},
+    }
+    ready = bool(pose is not None and not blocking and not duplicate)
+    if ready:
+        hint = "Perfetto: resta fermo, scatto automatico in arrivo."
+    elif duplicate:
+        hint = session.coverage.next_hint or "Spostati ancora attorno all'oggetto."
+    elif not ids:
+        hint = "Inquadra almeno un marker per intero, meglio due."
+    elif blocking:
+        hint = blocking[0].capitalize() + "."
+    else:
+        hint = "Tieni fermo il telefono e inquadra tutto il tappetino."
+    return {
+        "ready": ready,
+        "checks": checks,
+        "hint": hint,
+        "pose": pose.model_dump() if pose else None,
+        "reasons": blocking,
+    }
 
 
 @router.get("/sessions/{sid}/frames")
@@ -256,16 +353,21 @@ async def get_frame_image(sid: str, filename: str, x_scan_token: str | None = He
 async def patch_frame(sid: str, frame_id: str, patch: FramePatch,
                       x_scan_token: str | None = Header(None)):
     try:
-        session = _auth(sid, x_scan_token)
-        for frame in session.frames:
-            if frame.frame_id == frame_id:
-                if patch.state is not None:
-                    frame.state = patch.state
-                if patch.mask_edits is not None:
-                    frame.mask_edits = patch.mask_edits
-                store().save(session)
-                return frame.model_dump()
-        raise ScanError(404, "frame_not_found", "Fotogramma non trovato.", "")
+        _auth(sid, x_scan_token)
+
+        def apply_patch(session):
+            for frame in session.frames:
+                if frame.frame_id == frame_id:
+                    if patch.state is not None:
+                        frame.state = patch.state
+                    if patch.mask_edits is not None:
+                        frame.mask_edits = patch.mask_edits
+                    session.coverage = update_coverage(session)
+                    return frame
+            raise ScanError(404, "frame_not_found", "Fotogramma non trovato.", "")
+
+        _, frame = store().mutate(sid, apply_patch)
+        return frame.model_dump()
     except ScanError as exc:
         return _fail(exc)
 
@@ -281,10 +383,11 @@ def _reconstruct(session, options: ScanReconstructOptions):
                         f"Solo {len(frames)} foto utilizzabili: ne servono almeno due.",
                         session.coverage.next_hint or "Scatta altre foto girando attorno all'oggetto.")
     scale = session.mat_scale_factor or 1.0
+    allowed_outliers = allowed_outlier_views(options.consensus, len(frames))
     try:
         hull = run_hull(frames, spec, voxel_coarse_mm=options.voxel_coarse_mm,
                         voxel_fine_mm=options.voxel_fine_mm,
-                        max_outlier_views=1 if len(frames) >= 8 else 0,
+                        max_outlier_views=allowed_outliers,
                         max_height_mm=options.max_height_mm,
                         memory_budget_mb=options.memory_budget_mb)
     except HullError as exc:
@@ -295,16 +398,23 @@ def _reconstruct(session, options: ScanReconstructOptions):
     from .scan_quality import coverage as coverage_of
     info = coverage_of(poses)
     excluded = len(rejected) / max(1, len(rejected) + len(frames))
-    tolerance = height_uncertainty_mm(hull.footprint_mm, min(elevations) if elevations else 0.0)
+    tolerance_raw = height_uncertainty_mm(
+        hull.footprint_mm, min(elevations) if elevations else 0.0)
+    tolerance = round(tolerance_raw * scale, 1) if tolerance_raw is not None else None
     # la scala di stampa moltiplica tutte le misure: va applicata ai millimetri finali
     footprint = [[round(x * scale, 3), round(y * scale, 3)] for x, y in hull.footprint_mm]
+    if abs(scale - 1.0) > 1e-12:
+        # Anche i file scaricati devono avere le stesse dimensioni mostrate nel
+        # riepilogo e usate dal generatore del bin.
+        hull.mesh.apply_scale(scale)
     return hull, {
         "status": "done", "phase": "completata", "progress": 1.0,
         "bbox_mm": [round(v * scale, 2) for v in hull.bbox_mm],
         "height_mm": round(hull.height_mm * scale, 2),
         "volume_cm3": round(hull.volume_cm3 * scale ** 3, 2),
         "surface_area_cm2": round(hull.surface_area_cm2 * scale ** 2, 2),
-        "watertight": hull.watertight, "voxel_size_mm": hull.voxel_mm,
+        "watertight": hull.watertight,
+        "voxel_size_mm": round(hull.voxel_mm * scale, 4),
         "coverage_score": info["coverage_score"],
         "confidence_score": confidence(info["coverage_score"],
                                        [f["reprojection_error_px"] for f in frames], excluded),
@@ -319,29 +429,49 @@ def _reconstruct(session, options: ScanReconstructOptions):
 async def reconstruct_session(sid: str, options: ScanReconstructOptions | None = None,
                               x_scan_token: str | None = Header(None)):
     try:
-        session = _auth(sid, x_scan_token)
-        session.state = "reconstructing"
-        session.reconstruction.status = "running"
-        store().save(session)
+        _auth(sid, x_scan_token)
+
+        def start(current):
+            current.state = "reconstructing"
+            current.reconstruction.status = "running"
+            current.reconstruction.error = None
+
+        session, _ = store().mutate(sid, start)
         try:
             hull, summary = await run_in_threadpool(_reconstruct, session,
                                                     options or ScanReconstructOptions())
         except ScanError as exc:
-            session.state = "capturing"
-            session.reconstruction.status = "failed"
-            session.reconstruction.error = {"code": exc.code, "message": exc.message,
-                                            "hint": exc.hint}
-            store().save(session)
+            def fail(current):
+                current.state = "capturing"
+                current.reconstruction.status = "failed"
+                current.reconstruction.error = {
+                    "code": exc.code, "message": exc.message, "hint": exc.hint}
+
+            store().mutate(sid, fail)
             return _fail(exc)
         for name, data in (("scan.glb", hull.mesh.export(file_type="glb")),
                            ("scan.stl", hull.mesh.export(file_type="stl"))):
             (store()._dir(sid) / name).write_bytes(data)
-        session.reconstruction = session.reconstruction.model_copy(update=summary)
-        session.reconstruction.error = None
-        session.state = "ready"
-        session.coverage = update_coverage(session)
-        store().save(session)
-        return store().public(session).model_dump()
+        processed = {frame.frame_id: frame for frame in session.frames}
+
+        def finish(current):
+            current.intrinsics = session.intrinsics
+            # Un toggle eseguito dal desktop mentre il calcolo era in corso conserva
+            # il proprio stato, ma riceve posa e qualità ricalcolate.
+            for frame in current.frames:
+                updated = processed.get(frame.frame_id)
+                if updated is not None:
+                    frame.pose = updated.pose
+                    frame.quality = updated.quality
+                    if frame.state != "excluded":
+                        frame.state = updated.state
+            current.reconstruction = current.reconstruction.model_copy(update=summary)
+            current.reconstruction.error = None
+            current.state = "ready"
+            current.coverage = update_coverage(current)
+
+        current, _ = store().mutate(sid, finish)
+        return store().public(current).model_dump()
     except ScanError as exc:
         return _fail(exc)
 
@@ -368,5 +498,3 @@ async def download_scan(sid: str, extension: str, x_scan_token: str | None = Hea
                             else "model/stl", filename=f"scansione.{extension}")
     except ScanError as exc:
         return _fail(exc)
-
-

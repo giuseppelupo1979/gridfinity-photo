@@ -1,8 +1,10 @@
 """Giro completo attraverso l'API, con foto sintetiche realistiche."""
 import cv2
+import io
 import json
 import numpy as np
 import pytest
+import trimesh
 from fastapi.testclient import TestClient
 from backend.app import scan_api
 from backend.app.main import app
@@ -50,6 +52,8 @@ def capture_session(client, elevations=(40.0, 12.0), count=10):
 def test_full_capture_and_reconstruction(client):
     sid, token, accepted = capture_session(client)
     assert accepted >= 12, f"troppe foto rifiutate: {accepted} accettate"
+    client.post(f"/api/scan/sessions/{sid}/mat-scale", json={"measured_mm": 100.4},
+                headers={"X-Scan-Token": token})
 
     state = client.get(f"/api/scan/sessions/{sid}", headers={"X-Scan-Token": token}).json()
     coverage = state["coverage"]
@@ -80,6 +84,10 @@ def test_full_capture_and_reconstruction(client):
         assert download.status_code == 200 and len(download.content) > 500
         if magic:
             assert download.content[:4] == magic
+        else:
+            mesh = trimesh.load(io.BytesIO(download.content), file_type="stl")
+            assert np.allclose(mesh.extents, reconstruction["bbox_mm"], atol=.2), \
+                "STL e misure corrette per la scala di stampa non coincidono"
 
 
 def test_scan_footprint_generates_a_bin(client):
@@ -123,8 +131,23 @@ def test_duplicate_viewpoint_is_flagged(client):
     first = send(client, sid, token, "a", photo(35.0, 0)).json()
     assert first["accepted"]
     again = send(client, sid, token, "b", photo(35.0, 0)).json()
-    assert not again["accepted"]
-    assert any("già acquisita" in reason for reason in again["reasons"]), again["reasons"]
+    assert again["accepted"], "una vista simile è gialla, non inutilizzabile"
+    assert any("già acquisita" in reason for reason in again["warnings"]), again["warnings"]
+
+
+def test_live_guide_checks_a_frame_without_storing_it(client):
+    r = client.post("/api/scan/sessions", json={}).json()
+    sid, token = r["session"]["id"], r["token"]
+    guided = client.post(
+        f"/api/scan/sessions/{sid}/guide",
+        headers={"X-Scan-Token": token},
+        files={"image": ("preview.jpg", photo(35.0, 0), "image/jpeg")})
+    assert guided.status_code == 200, guided.text
+    body = guided.json()
+    assert body["ready"] and body["checks"]["markers"]["ok"]
+    state = client.get(f"/api/scan/sessions/{sid}",
+                       headers={"X-Scan-Token": token}).json()
+    assert state["frames"] == [], "le anteprime della guida non vanno conservate"
 
 
 def test_reconstruction_without_enough_views_explains_what_to_do(client):

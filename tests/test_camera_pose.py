@@ -192,3 +192,46 @@ def test_mat_geometry_error_flags_a_deformed_sheet():
     rv2, tv2, err2, _ = estimate_pose(ids2, corners2, spec, K, reproj_limit=99)
     assert mat_geometry_error(ids2, corners2, spec, K, None, rv2, tv2) > 3.0, \
         "una deformazione anisotropa deve emergere dall'errore di riproiezione"
+
+
+def test_refined_intrinsics_recompute_even_single_marker_poses(tmp_path, monkeypatch):
+    """Una posa provvisoria con un marker non può restare associata alla vecchia K."""
+    import io
+    from PIL import Image
+    from backend.app import scan_pipeline
+    from backend.app.scan_models import CameraIntrinsics, CameraPose
+    from backend.app.scan_sessions import ScanStore
+
+    store = ScanStore(tmp_path / "scans")
+    session, _ = store.create()
+    buf = io.BytesIO()
+    Image.fromarray(np.zeros((800, 1000, 3), np.uint8)).save(buf, "JPEG")
+    for index in range(4):
+        session, meta = store.add_frame(session, f"f{index}", buf.getvalue())
+        meta.pose = CameraPose(rvec=[0, 0, 0], tvec=[0, 0, 500],
+                               reprojection_error_px=0, azimuth_deg=0,
+                               elevation_deg=45, distance_mm=500, markers_used=1)
+        meta.state = "accepted"
+        store.save(session)
+    session.intrinsics = CameraIntrinsics(
+        fx=700, fy=700, cx=500, cy=400, source="fallback_fov", reduced_accuracy=True)
+
+    marker_counts = iter((2, 2, 2, 1))
+
+    def fake_detect(_gray, _spec):
+        count = next(marker_counts)
+        return list(range(count)), [np.zeros((4, 2), np.float32) for _ in range(count)]
+
+    calls = []
+    monkeypatch.setattr(scan_pipeline, "detect_markers", fake_detect)
+    monkeypatch.setattr(scan_pipeline, "calibrate_from_views",
+                        lambda *_: (np.array([[900., 0, 500], [0, 900., 400], [0, 0, 1]]),
+                                    np.zeros(5)))
+
+    def fake_pose(ids, corners, spec, K, dist, reproj_limit):
+        calls.append(len(ids))
+        return np.zeros(3), np.array([0., 0., 500.]), .2, len(ids)
+
+    monkeypatch.setattr(scan_pipeline, "estimate_pose", fake_pose)
+    scan_pipeline.refine_calibration(session, store, spec={})
+    assert calls == [2, 2, 2, 1], "anche la posa con un marker va ricalcolata con la nuova K"

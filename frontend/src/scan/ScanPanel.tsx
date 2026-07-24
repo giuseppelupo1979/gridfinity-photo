@@ -19,6 +19,7 @@ export default function ScanPanel({onOutline, onClose, Info}: Props) {
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const alive = useRef(true);
+  const thumbsRef = useRef<Record<string, string>>({});
 
   useEffect(() => {
     alive.current = true;
@@ -72,8 +73,10 @@ export default function ScanPanel({onOutline, onClose, Info}: Props) {
     return () => { cancelled = true; };
   }, [session?.frames.length, token]);
 
+  useEffect(() => { thumbsRef.current = thumbs; }, [thumbs]);
   // gli object URL vanno rilasciati o restano appesi a ogni sessione
-  useEffect(() => () => Object.values(thumbs).forEach(url => url && URL.revokeObjectURL(url)), []);
+  useEffect(() => () => Object.values(thumbsRef.current)
+    .forEach(url => url && URL.revokeObjectURL(url)), []);
 
   async function toggleFrame(frameId: string, state: string) {
     if (!session || !token) return;
@@ -171,9 +174,9 @@ export default function ScanPanel({onOutline, onClose, Info}: Props) {
         </div>
       </div>
 
-      {accepted.length > 0 && session && (
+      {!!session?.frames.length && (
         <div className="scangallery">
-          {session.frames.map(frame => (
+          {session!.frames.map(frame => (
             <button key={frame.frame_id} className={`scanthumb ${frame.state}`}
                     title={frame.quality.reasons.join(" · ") || "Scatto valido"}
                     onClick={() => toggleFrame(frame.frame_id, frame.state)}>

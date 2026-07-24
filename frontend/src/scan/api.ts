@@ -29,6 +29,14 @@ export type Session = {
   limits: { max_frames: number; min_short_side_px: number };
 };
 
+export type GuideResult = {
+  ready: boolean;
+  checks: Record<string, {ok: boolean; value: number | null; label: string}>;
+  hint: string;
+  pose: Frame["pose"];
+  reasons: string[];
+};
+
 export class ScanApiError extends Error {
   code: string; hint: string;
   constructor(code: string, message: string, hint: string) {
@@ -71,11 +79,19 @@ export const scanApi = {
 
   upload: (id: string, token: string, file: File | Blob, frameId: string,
            extra: Record<string, unknown> = {}):
-    Promise<{ accepted: boolean; reasons: string[]; next_hint: string; session: Session }> => {
+    Promise<{ accepted: boolean; reasons: string[]; warnings: string[];
+              next_hint: string; session: Session }> => {
     const form = new FormData();
     form.append("image", file, "scatto.jpg");
     form.append("meta", JSON.stringify({ frame_id: frameId, ...extra }));
     return call(`/api/scan/sessions/${id}/frames`, token, { method: "POST", body: form });
+  },
+
+  guide: (id: string, token: string, image: Blob): Promise<GuideResult> => {
+    const form = new FormData();
+    form.append("image", image, "anteprima.jpg");
+    return call(`/api/scan/sessions/${id}/guide`, token,
+                {method: "POST", body: form});
   },
 
   patchFrame: (id: string, token: string, frameId: string,

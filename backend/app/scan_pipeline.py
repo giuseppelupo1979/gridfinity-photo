@@ -154,7 +154,7 @@ def refine_calibration(session, store, spec=None):
     ottenere la focale vera e si rifanno le pose con la soglia stretta.
     """
     spec = spec or load_mat_spec()
-    detections, metas, size = [], [], None
+    detections, metas, calibration_views, size = [], [], [], None
     for meta in sorted(session.frames, key=lambda f: f.filename):
         if meta.state == "excluded":
             continue
@@ -164,9 +164,11 @@ def refine_calibration(session, store, spec=None):
             continue
         size = (image.shape[1], image.shape[0])
         ids, corners = detect_markers(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), spec)
-        if len(ids) >= 2:
+        if len(ids) >= 1:
             detections.append((ids, corners))
             metas.append(meta)
+            if len(ids) >= 2:
+                calibration_views.append((ids, corners))
     if not metas or size is None:
         return session.intrinsics
 
@@ -174,7 +176,8 @@ def refine_calibration(session, store, spec=None):
     # stima da bersaglio planare, dove la focale è mal condizionata.
     trust_exif = session.intrinsics is not None and session.intrinsics.source == "exif"
     calibrated = None if trust_exif else (
-        calibrate_from_views(detections, size, spec) if len(detections) >= 3 else None)
+        calibrate_from_views(calibration_views, size, spec)
+        if len(calibration_views) >= 3 else None)
     if calibrated is not None:
         K, dist = calibrated
         session.intrinsics = CameraIntrinsics(

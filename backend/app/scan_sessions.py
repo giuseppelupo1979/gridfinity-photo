@@ -7,11 +7,13 @@ jobs/scans/ con session.json scritto atomicamente.
 """
 import hashlib, io, json, os, re, secrets, shutil, threading, time, uuid
 from pathlib import Path
+from typing import Callable, TypeVar
 from PIL import Image, ImageOps
 from .scan_models import (ScanFrameMetadata, ScanFrameQuality, ScanLimits,
                           ScanSession, ScanSessionPublic)
 
 ID_RE = re.compile(r"^[0-9a-f]{32}$")
+T = TypeVar("T")
 
 
 class ScanError(Exception):
@@ -150,6 +152,22 @@ class ScanStore:
             session.expires_at = session.updated_at + self.limits.session_ttl_s
             self._persist(session)
 
+    def mutate(self, sid: str, change: Callable[[ScanSession], T]) -> tuple[ScanSession, T]:
+        """Aggiornamento read-modify-write atomico.
+
+        Le richieste del telefono e del desktop possono arrivare insieme. Salvare
+        una copia caricata prima del lock farebbe vincere l'ultima scrittura,
+        perdendo fotogrammi o modifiche. Qui la sessione viene riletta *dentro* il
+        lock e il chiamante modifica sempre la versione più recente.
+        """
+        with self._lock:
+            current, _ = self._load(sid)
+            result = change(current)
+            current.updated_at = time.time()
+            current.expires_at = current.updated_at + self.limits.session_ttl_s
+            self._persist(current)
+            return current, result
+
     def delete(self, sid: str):
         with self._lock:
             shutil.rmtree(self._dir(sid), ignore_errors=True)
@@ -173,26 +191,34 @@ class ScanStore:
 
     # ---------------- fotogrammi
 
-    def add_frame(self, session: ScanSession, frame_id: str, data: bytes) -> ScanFrameMetadata:
+    def add_frame(self, session: ScanSession, frame_id: str,
+                  data: bytes) -> tuple[ScanSession, ScanFrameMetadata]:
         """Idempotente su frame_id: un reinvio dopo una rete caduta non duplica."""
         with self._lock:
-            for existing in session.frames:
+            current, _ = self._load(session.id)
+            for existing in current.frames:
+                if existing.frame_id == frame_id:
+                    return current, existing
+        jpeg, w, h, focal_35mm = normalise_image(data, self.limits)
+
+        def append(current: ScanSession):
+            for existing in current.frames:
                 if existing.frame_id == frame_id:
                     return existing
-            if len(session.frames) >= self.limits.max_frames:
+            if len(current.frames) >= self.limits.max_frames:
                 raise ScanError(409, "too_many_frames",
                                 f"Raggiunto il limite di {self.limits.max_frames} scatti.",
                                 "Avvia la ricostruzione o elimina qualche scatto.")
-            jpeg, w, h, focal_35mm = normalise_image(data, self.limits)
-            filename = f"frame_{len(session.frames):03d}.jpg"
-            self.frames_dir(session.id).mkdir(parents=True, exist_ok=True)
-            (self.frames_dir(session.id) / filename).write_bytes(jpeg)
+            filename = f"frame_{len(current.frames):03d}.jpg"
+            self.frames_dir(current.id).mkdir(parents=True, exist_ok=True)
+            (self.frames_dir(current.id) / filename).write_bytes(jpeg)
             meta = ScanFrameMetadata(frame_id=frame_id, filename=filename,
                                      created_at=time.time(), focal_35mm=focal_35mm,
                                      quality=ScanFrameQuality(width=w, height=h))
-            session.frames.append(meta)
-            self.save(session)
+            current.frames.append(meta)
             return meta
+
+        return self.mutate(session.id, append)
 
     def public(self, session: ScanSession) -> ScanSessionPublic:
         return ScanSessionPublic(id=session.id, state=session.state, mat_mode=session.mat_mode,

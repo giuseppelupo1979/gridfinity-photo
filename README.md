@@ -339,8 +339,8 @@ Le stesse istruzioni che seguono sono ripetute sul telefono, sotto «Come scatta
 1. **Oggetto al centro** del tappetino, dentro il rettangolo tratteggiato.
    Da qui in poi **non spostarlo più**: la posizione sul foglio è il riferimento
    comune a tutte le foto.
-2. **Tutto il foglio nell'inquadratura**, marker compresi. Ne bastano due visibili
-   perché la foto valga, ma con tutto il foglio dentro la posa è più precisa.
+2. **Tutto il foglio nell'inquadratura**, marker compresi. Ne basta uno intero
+   perché la foto possa valere, ma due o più rendono la posa più stabile.
 3. **Gira attorno all'oggetto**, non ruotare il tappetino. Sposta il telefono di
    circa un passo per volta: **8–16 foto** in tutto, coprendo tutti i lati.
 4. **Metà foto dall'alto** (telefono inclinato di ~45°) e **metà quasi a filo del
@@ -350,10 +350,28 @@ Le stesse istruzioni che seguono sono ripetute sul telefono, sotto «Come scatta
 5. **Una foto dall'alto a picco** completa la copertura.
 6. **Luce diffusa**, niente ombre nette; telefono fermo e **senza zoom**.
 
+Quando il browser concede la fotocamera live, **Scatto assistito** controlla
+continuamente anteprime ridotte senza salvarle: marker visibili, nitidezza,
+esposizione e distanza dalle viste precedenti. Quando tutti i controlli restano
+verdi per tre campioni consecutivi, acquisisce automaticamente la foto definitiva
+e indica da dove scattare la prossima. Il pulsante «Scatta ora» resta sempre
+disponibile.
+
+Su iPhone si può inoltre premere **«Attiva bussola e movimento»**. Safari chiede
+esplicitamente il permesso; una volta concesso, la prima posa ArUco calibra
+automaticamente la bussola rispetto agli assi del tappetino. La pagina mostra
+quindi in che direzione girare attorno all'oggetto, quanto alzare o abbassare il
+telefono e se il giroscopio lo considera abbastanza fermo. Il movimento blocca
+lo scatto automatico, ma negare il permesso non impedisce la scansione.
+
+La fotocamera live richiede un contesto sicuro (**HTTPS** o `localhost`). Su una
+pagina HTTP aperta dalla rete locale il browser mostra automaticamente la cattura
+foto tradizionale; il resto della pipeline è identico.
+
 Dopo ogni scatto l'app dice se è stato accettato, altrimenti perché no
-(«foto mossa o sfocata», «tappetino non inquadrato», «vista già acquisita») e
-indica da dove scattare il prossimo. L'anello in cima mostra i settori già coperti
-e avvisa finché manca una vista bassa.
+(«foto mossa o sfocata», «tappetino non inquadrato»). Una vista già acquisita
+viene conservata come avviso giallo invece di essere scartata. L'anello in cima
+mostra i settori già coperti e avvisa finché manca una vista bassa.
 
 Le foto vengono **ridotte sul telefono** prima dell'invio (lato lungo 2400 px): una
 foto da 48 megapixel dell'iPhone passa da ~10 MB a poche centinaia di kB, senza

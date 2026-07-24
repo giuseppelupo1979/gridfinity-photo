@@ -271,3 +271,21 @@ def test_focal_can_arrive_in_the_metadata(client):
                      files={"image": ("y.jpg", photo(), "image/jpeg")},
                      data={"meta": json.dumps({"frame_id": "assurda", "focal_35mm": 9999})})
     assert r2.json()["frame"]["focal_35mm"] is None, "valori assurdi vanno ignorati"
+
+
+def test_stale_session_cannot_overwrite_a_concurrent_change(client):
+    sid, token, _ = new_session(client)
+    stale = scan_api.STORE.authorize(sid, token)
+    scan_api.STORE.mutate(sid, lambda current: setattr(current, "note", "dal desktop"))
+    latest, _ = scan_api.STORE.add_frame(stale, "telefono", photo())
+    assert latest.note == "dal desktop"
+    persisted = scan_api.STORE.authorize(sid, token)
+    assert persisted.note == "dal desktop" and len(persisted.frames) == 1
+
+
+def test_consensus_controls_allowed_outlier_views():
+    assert scan_api.allowed_outlier_views(1.0, 10) == 0
+    assert scan_api.allowed_outlier_views(0.9, 10) == 1
+    assert scan_api.allowed_outlier_views(0.9, 8) == 0
+    assert scan_api.allowed_outlier_views(0.9, 2) == 0
+    assert scan_api.allowed_outlier_views(0.5, 10) == 5
