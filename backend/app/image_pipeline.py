@@ -135,13 +135,29 @@ def outline_from_mask(mask, simplify=.3, mode="raw", smooth=False, parallax=1.0,
     return [[round(float(x), 3), round(float(y), 3)] for x, y in pts]
 
 
-def preview(rectified, mask):
+def preview(rectified, mask, outline_mm=None):
+    """Anteprima con il bordo della maschera e, sopra, il contorno effettivo.
+
+    Mostrare solo la maschera nascondeva il risultato delle scelte dell'utente:
+    levigatura, modalità forma e semplificazione agiscono sul contorno, non sulla
+    maschera, e l'immagine restava identica. Chi attivava «levigatura contorno»
+    concludeva ragionevolmente che l'opzione non facesse nulla.
+    """
+    from PIL import ImageDraw
     rgb = cv2.cvtColor(rectified, cv2.COLOR_BGR2RGB)
     small = Image.fromarray(rgb).resize((420, round(420 * rgb.shape[0] / rgb.shape[1])))
     m = Image.fromarray(mask).resize(small.size)
     overlay = Image.new("RGBA", small.size, (0, 0, 0, 0))
     edge = m.filter(ImageFilter.FIND_EDGES)
-    overlay.paste((255, 93, 67, 220), mask=edge)
+    overlay.paste((255, 168, 140, 150), mask=edge)          # maschera: tenue, sullo sfondo
+    if outline_mm:
+        scale = small.size[0] / rectified.shape[1]
+        # outline_from_mask ribalta Y (immagine giù -> modello su) lasciando l'origine
+        # in alto a sinistra: le ordinate sono quindi negative e si tornano in pixel
+        # cambiando semplicemente segno
+        points = [(x / MM_PER_PX * scale, -y / MM_PER_PX * scale) for x, y in outline_mm]
+        if len(points) >= 2:
+            ImageDraw.Draw(overlay).line(points + points[:1], fill=(237, 104, 75, 255), width=2)
     small = Image.alpha_composite(small.convert("RGBA"), overlay)
     out = io.BytesIO(); small.save(out, "PNG")
     return base64.b64encode(out.getvalue()).decode()
@@ -186,4 +202,4 @@ def analyze_bytes(data, options):
     return {"analysis_id": aid, "sheet_quad": quad.round(2).tolist(), "mm_per_px": MM_PER_PX,
             "outline_mm": outline, "bbox_mm": [round(maxx-minx,2), round(maxy-miny,2)],
             "area_mm2": round(p.area,2), "exif": exif, "distance_mm": round(distance,1),
-            "parallax_scale": round(scale,6), "preview_png_b64": preview(rect, mask), "warnings": warnings}
+            "parallax_scale": round(scale,6), "preview_png_b64": preview(rect, mask, outline), "warnings": warnings}

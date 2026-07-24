@@ -16,7 +16,6 @@ export default function ScanPanel({onOutline, onClose, Info}: Props) {
   const [unreachable, setUnreachable] = useState(false);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const [message, setMessage] = useState("Creazione sessione…");
-  const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const alive = useRef(true);
   const thumbsRef = useRef<Record<string, string>>({});
@@ -49,17 +48,15 @@ export default function ScanPanel({onOutline, onClose, Info}: Props) {
 
   const reconstruct = useCallback(async () => {
     if (!session || !token) return;
-    setBusy(true); setMessage("Ricostruzione in corso… può richiedere qualche decina di secondi.");
+    setMessage("");
     try {
-      const updated = await scanApi.reconstruct(session.id, token);
-      setSession(updated);
-      const r = updated.reconstruction;
-      setMessage(`Ricostruito · ${r.bbox_mm?.map(v => v.toFixed(1)).join(" × ")} mm · `
-                 + `affidabilità ${Math.round((r.confidence_score ?? 0) * 100)}%`);
+      // il server avvia il lavoro e risponde subito: l'avanzamento arriva dal
+      // polling, così una risposta persa non lascia più l'interfaccia bloccata
+      setSession(await scanApi.reconstruct(session.id, token));
     } catch (e) {
       const err = e as ScanApiError;
       setMessage(`${err.message} ${err.hint}`);
-    } finally { setBusy(false); }
+    }
   }, [session?.id, token]);
 
   useEffect(() => {
@@ -93,6 +90,25 @@ export default function ScanPanel({onOutline, onClose, Info}: Props) {
   const accepted = session?.frames.filter(f => f.state === "accepted") ?? [];
   const reconstruction = session?.reconstruction;
   const ready = reconstruction?.status === "done";
+  // lo stato viene dalla sessione, non da una variabile locale: se la risposta del
+  // POST si perde, il pannello continua comunque a seguire il lavoro reale
+  const busy = reconstruction?.status === "running";
+  const phaseLabels: Record<string, string> = {
+    avvio: "avvio", calibrazione: "calibrazione della fotocamera",
+    segmentazione: "ritaglio dell'oggetto nelle foto",
+    hull_coarse: "ricostruzione del volume", hull_fine: "affinamento del volume",
+    mesh: "creazione della superficie", completata: "completata",
+  };
+  const statusText = busy
+    ? `Ricostruzione: ${phaseLabels[reconstruction?.phase || ""] || reconstruction?.phase || ""}`
+      + ` · ${Math.round((reconstruction?.progress ?? 0) * 100)}%`
+    : reconstruction?.status === "failed"
+      ? `${reconstruction.error?.message ?? "Ricostruzione non riuscita."} `
+        + `${reconstruction.error?.hint ?? ""}`
+      : ready
+        ? `Ricostruito · ${reconstruction?.bbox_mm?.map(v => v.toFixed(1)).join(" × ")} mm · `
+          + `affidabilità ${Math.round((reconstruction?.confidence_score ?? 0) * 100)}%`
+        : message;
 
   return (
     <div className="scanpanel">
@@ -189,7 +205,13 @@ export default function ScanPanel({onOutline, onClose, Info}: Props) {
       )}
 
       <footer className="scanfoot">
-        <p>{message}
+        <p>{message || statusText}
+          {busy && (
+            <span className="scanbar" role="progressbar"
+                  aria-valuenow={Math.round((reconstruction?.progress ?? 0) * 100)}>
+              <span style={{width: `${Math.round((reconstruction?.progress ?? 0) * 100)}%`}}/>
+            </span>
+          )}
           {session && <small className="scanprivacy">Le foto restano su questo server e si
             cancellano da sole entro 24 ore. «Annulla» le elimina subito.</small>}
         </p>

@@ -16,8 +16,11 @@ MAT_SPEC_PATH = ROOT / "assets" / "scan_mat_a4.json"
 # reali di un tappetino stampato: con intrinseci corretti l'errore sta fra 1,2 e
 # 3,8 px. Il valore precedente di 2,0 px stava sotto il rumore di fondo del metodo
 # — carta non perfettamente piana, tolleranza di stampa, angoli dei marker — e
-# scartava metà degli scatti validi.
-DEFAULT_REPROJ_LIMIT_PX = 4.5
+# scartava metà degli scatti validi. Su una sessione reale successiva, con scatti
+# a 1920 px dalla cattura live, restavano rifiutati errori di 3,6 e 3,9 px, pari a
+# 4,5 e 4,9 px in equivalente 2400: la soglia va tenuta con margine sopra il
+# massimo osservato, non incollata ad esso.
+DEFAULT_REPROJ_LIMIT_PX = 6.0
 TYPICAL_PHONE_HFOV_DEG = 68.0        # ripiego quando non si può stimare nulla
 
 

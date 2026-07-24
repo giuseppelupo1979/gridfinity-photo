@@ -104,3 +104,45 @@ def test_exif_distance_scales_with_sheet_width():
     assert d_land==pytest.approx(d_port*297/210)
     d_fallback,info2=exif_distance(b"not an image",4000,1000,210,600)
     assert d_fallback==600 and info2=={}
+
+
+def test_preview_draws_the_real_outline():
+    """L'anteprima mostrava solo il bordo della maschera, che non cambia con
+    levigatura, modalità forma o semplificazione: attivare «levigatura contorno»
+    non produceva alcuna differenza visibile e sembrava un comando inerte."""
+    import base64
+    from PIL import Image
+    from backend.app.image_pipeline import outline_from_mask, preview
+
+    mask = np.zeros((600, 900), np.uint8)
+    cv2.rectangle(mask, (200, 150), (700, 450), 255, -1)
+    rng = np.random.default_rng(0)
+    for _ in range(120):                       # bordo frastagliato, come una sagoma vera
+        x, y = rng.integers(200, 700), rng.choice([150, 450])
+        cv2.circle(mask, (int(x), int(y)), int(rng.integers(4, 12)),
+                   255 if rng.random() < .5 else 0, -1)
+    rectified = np.full((600, 900, 3), 240, np.uint8)
+    rectified[mask > 0] = (40, 40, 60)
+
+    def rendered(**kwargs):
+        outline = outline_from_mask(mask, simplify=0.3, **kwargs)
+        png = preview(rectified, mask, outline)
+        return np.asarray(Image.open(io.BytesIO(base64.b64decode(png))).convert("RGB")), outline
+
+    plain, outline = rendered(smooth=False)
+    smoothed, _ = rendered(smooth=True)
+    changed = int((np.abs(plain.astype(int) - smoothed.astype(int)).sum(axis=2) > 10).sum())
+    assert changed > 200, "la levigatura non si vede nell'anteprima"
+
+    # il contorno va disegnato dove sta l'oggetto: se la conversione da mm a pixel
+    # sbagliasse segno o origine, la linea finirebbe fuori dall'immagine
+    height, width = plain.shape[:2]
+    scale = width / rectified.shape[1]
+    drawn = np.array([[x / 0.1 * scale, -y / 0.1 * scale] for x, y in outline])
+    assert (drawn[:, 0] >= 0).all() and (drawn[:, 0] < width).all()
+    assert (drawn[:, 1] >= 0).all() and (drawn[:, 1] < height).all()
+    marked = (np.abs(plain.astype(int) - np.asarray(
+        Image.fromarray(rectified).resize((width, height))).astype(int)).sum(axis=2) > 30)
+    ys, xs = np.nonzero(marked)
+    assert xs.min() < width * 0.35 and xs.max() > width * 0.65, \
+        "il contorno disegnato non copre l'oggetto"

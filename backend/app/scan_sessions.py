@@ -206,10 +206,16 @@ class ScanStore:
                 if existing.frame_id == frame_id:
                     return existing
             if len(current.frames) >= self.limits.max_frames:
+                # Uno scatto rifiutato non serve a nulla e non deve occupare un posto:
+                # altrimenti si arriva al limite con metà budget sprecato e non si può
+                # più fotografare proprio quando mancano le viste utili.
+                self._evict_unusable(current)
+            if len(current.frames) >= self.limits.max_frames:
                 raise ScanError(409, "too_many_frames",
-                                f"Raggiunto il limite di {self.limits.max_frames} scatti.",
-                                "Avvia la ricostruzione o elimina qualche scatto.")
-            filename = f"frame_{len(current.frames):03d}.jpg"
+                                f"Raggiunto il limite di {self.limits.max_frames} scatti validi.",
+                                "Avvia la ricostruzione, oppure escludi qualche scatto "
+                                "dal computer per liberare spazio.")
+            filename = self._free_filename(current)
             self.frames_dir(current.id).mkdir(parents=True, exist_ok=True)
             (self.frames_dir(current.id) / filename).write_bytes(jpeg)
             meta = ScanFrameMetadata(frame_id=frame_id, filename=filename,
@@ -219,6 +225,34 @@ class ScanStore:
             return meta
 
         return self.mutate(session.id, append)
+
+    def _evict_unusable(self, session: ScanSession):
+        """Elimina gli scatti inutilizzabili, dal più vecchio, per fare spazio.
+
+        Vengono rimossi solo quelli che la pipeline ha giudicato inservibili
+        (rifiutati o esclusi a mano): gli accettati non si toccano mai.
+        """
+        discardable = [f for f in session.frames if f.state in ("rejected", "excluded")]
+        for frame in sorted(discardable, key=lambda f: f.created_at):
+            if len(session.frames) < self.limits.max_frames:
+                break
+            (self.frames_dir(session.id) / frame.filename).unlink(missing_ok=True)
+            session.frames.remove(frame)
+
+    def _free_filename(self, session: ScanSession) -> str:
+        """Nome mai usato prima in questa sessione.
+
+        Un contatore che cresce sempre, non la posizione nell'elenco: dopo
+        un'eliminazione quel numero verrebbe riassegnato, e il desktop mostrerebbe
+        per il nuovo scatto la miniatura del vecchio, rimasta in cache sotto lo
+        stesso nome.
+        """
+        used = {f.filename for f in session.frames}
+        while True:
+            candidate = f"frame_{session.frame_counter:03d}.jpg"
+            session.frame_counter += 1
+            if candidate not in used:
+                return candidate
 
     def public(self, session: ScanSession) -> ScanSessionPublic:
         return ScanSessionPublic(id=session.id, state=session.state, mat_mode=session.mat_mode,

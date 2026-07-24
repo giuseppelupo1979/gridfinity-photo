@@ -276,11 +276,19 @@ def refine_calibration(session, store, spec=None):
     return session.intrinsics
 
 
-def usable_frames(session, store, spec=None):
-    """Fotogrammi accettati con posa valida, con la silhouette calcolata."""
+def usable_frames(session, store, spec=None, progress=None):
+    """Fotogrammi accettati con posa valida, con la silhouette calcolata.
+
+    È la fase più lenta della ricostruzione (GrabCut su ogni scatto a piena
+    risoluzione): riporta l'avanzamento, altrimenti l'utente resta minuti davanti
+    a un messaggio immobile.
+    """
     spec = spec or load_mat_spec()
     out, rejected = [], []
-    for meta in sorted(session.frames, key=lambda f: f.filename):   # ordine stabile
+    candidates = sorted(session.frames, key=lambda f: f.filename)
+    for done, meta in enumerate(candidates):                        # ordine stabile
+        if progress:
+            progress(done / max(1, len(candidates)))
         if meta.state != "accepted" or meta.pose is None or session.intrinsics is None:
             rejected.append(meta)
             continue

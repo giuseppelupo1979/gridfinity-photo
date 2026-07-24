@@ -97,11 +97,15 @@ def test_oversized_frame_is_rejected(client):
     assert r.status_code == 413 and r.json()["code"] == "frame_too_large"
 
 
-def test_frame_limit_enforced(client):
+def test_frame_limit_counts_only_usable_frames(client):
+    """Il limite protegge gli scatti buoni: quelli rifiutati liberano il posto,
+    altrimenti si esaurisce il budget con foto che non servono a nulla."""
     sid, token, _ = new_session(client)
     scan_api.STORE.limits.max_frames = 2
     for i in range(2):
         assert upload(client, sid, token, f"f{i}").status_code == 200
+        client.patch(f"/api/scan/sessions/{sid}/frames/f{i}", json={"state": "accepted"},
+                     headers={"X-Scan-Token": token})
     r = upload(client, sid, token, "f2")
     assert r.status_code == 409 and r.json()["code"] == "too_many_frames"
 
@@ -290,3 +294,40 @@ def test_consensus_controls_allowed_outlier_views():
     assert scan_api.allowed_outlier_views(0.9, 8) == 0
     assert scan_api.allowed_outlier_views(0.9, 2) == 0
     assert scan_api.allowed_outlier_views(0.5, 10) == 5
+
+
+def test_unusable_frames_free_their_slot(client):
+    """Uno scatto rifiutato non serve alla ricostruzione e non deve consumare il
+    budget: altrimenti si arriva al limite con metà posti sprecati e non si può più
+    fotografare proprio quando mancano le viste utili."""
+    sid, token, _ = new_session(client)
+    scan_api.STORE.limits.max_frames = 3
+    for i in range(3):
+        assert upload(client, sid, token, f"f{i}").status_code == 200
+        # le foto di prova non contengono il tappetino e vengono rifiutate: qui
+        # servono invece scatti buoni, che il limite deve proteggere
+        client.patch(f"/api/scan/sessions/{sid}/frames/f{i}", json={"state": "accepted"},
+                     headers={"X-Scan-Token": token})
+
+    # con tutti gli scatti validi il limite vale davvero
+    full = upload(client, sid, token, "uno-di-troppo")
+    assert full.status_code == 409 and full.json()["code"] == "too_many_frames"
+
+    # marcandone uno come inservibile, il posto si libera al prossimo scatto
+    client.patch(f"/api/scan/sessions/{sid}/frames/f1", json={"state": "excluded"},
+                 headers={"X-Scan-Token": token})
+    again = upload(client, sid, token, "nuovo")
+    assert again.status_code == 200, again.text
+
+    frames = client.get(f"/api/scan/sessions/{sid}/frames",
+                        headers={"X-Scan-Token": token}).json()["frames"]
+    assert len(frames) == 3
+    assert {f["frame_id"] for f in frames} == {"f0", "f2", "nuovo"}, \
+        "doveva sparire solo lo scatto marcato inservibile"
+    names = [f["filename"] for f in frames]
+    assert len(set(names)) == 3, f"nomi file riusati e quindi sovrascritti: {names}"
+    for name in names:
+        assert (scan_api.STORE.frames_dir(sid) / name).exists()
+    assert "frame_001.jpg" not in names, "nome riusato: la miniatura in cache sarebbe sbagliata"
+    on_disk = {p.name for p in scan_api.STORE.frames_dir(sid).glob("*.jpg")}
+    assert on_disk == set(names), f"file orfani rimasti su disco: {on_disk - set(names)}"

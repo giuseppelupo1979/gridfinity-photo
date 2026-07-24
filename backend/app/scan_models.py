@@ -126,6 +126,9 @@ class ScanSession(BaseModel):
     expires_at: float
     paired: bool = False
     mat_scale_factor: float = 1.0
+    # cresce sempre: un nome di file riusato dopo un'eliminazione farebbe mostrare
+    # al desktop la miniatura vecchia, rimasta in cache sotto quel nome
+    frame_counter: int = 0
     intrinsics: CameraIntrinsics | None = None
     frames: list[ScanFrameMetadata] = []
     coverage: ScanCoverage = ScanCoverage()

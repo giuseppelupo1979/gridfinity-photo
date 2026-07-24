@@ -373,12 +373,26 @@ async def patch_frame(sid: str, frame_id: str, patch: FramePatch,
         return _fail(exc)
 
 
-def _reconstruct(session, options: ScanReconstructOptions):
+PHASE_LABELS = {"calibrazione": (0.00, 0.10), "segmentazione": (0.10, 0.55),
+                "hull_coarse": (0.55, 0.75), "hull_fine": (0.75, 0.92),
+                "mesh": (0.92, 1.00)}
+
+
+def _reconstruct(session, options: ScanReconstructOptions, report=None):
     """Girata in threadpool: è la parte pesante di tutta la funzionalità."""
     from .visual_hull import HullError, reconstruct as run_hull
     spec = load_mat_spec()
+
+    def phase(name, value=0.0):
+        if report:
+            start, end = PHASE_LABELS.get(name, (0.0, 1.0))
+            report(name, start + (end - start) * max(0.0, min(1.0, value)))
+
+    phase("calibrazione")
     refine_calibration(session, store(), spec)      # focale vera dalle viste raccolte
-    frames, rejected = usable_frames(session, store(), spec)
+    phase("segmentazione")
+    frames, rejected = usable_frames(session, store(), spec,
+                                     progress=lambda p: phase("segmentazione", p))
     if len(frames) < 2:
         raise ScanError(422, "not_enough_views",
                         f"Solo {len(frames)} foto utilizzabili: ne servono almeno due.",
@@ -390,7 +404,8 @@ def _reconstruct(session, options: ScanReconstructOptions):
                         voxel_fine_mm=options.voxel_fine_mm,
                         max_outlier_views=allowed_outliers,
                         max_height_mm=options.max_height_mm,
-                        memory_budget_mb=options.memory_budget_mb)
+                        memory_budget_mb=options.memory_budget_mb,
+                        progress=phase)
     except HullError as exc:
         raise ScanError(422, exc.code, exc.message, exc.hint) from exc
 
@@ -434,52 +449,102 @@ def _reconstruct(session, options: ScanReconstructOptions):
 @router.post("/sessions/{sid}/reconstruct")
 async def reconstruct_session(sid: str, options: ScanReconstructOptions | None = None,
                               x_scan_token: str | None = Header(None)):
+    """Avvia la ricostruzione e risponde subito.
+
+    Prima l'elaborazione avveniva dentro la richiesta: su venti scatti a piena
+    risoluzione dura minuti, e restare appesi a una singola risposta HTTP così a
+    lungo significa dipendere dai timeout del proxy e del browser. Se quella
+    risposta si perde, l'interfaccia resta bloccata su «ricostruzione in corso»
+    anche a lavoro concluso — che è esattamente quello che succedeva. Ora lo stato
+    e l'avanzamento si leggono dalla sessione, che il desktop già interroga.
+    """
+    import asyncio
     try:
         _auth(sid, x_scan_token)
 
         def start(current):
+            if current.reconstruction.status == "running":
+                raise ScanError(409, "already_running", "Ricostruzione già in corso.",
+                                "Attendi che finisca: l'avanzamento si aggiorna da solo.")
             current.state = "reconstructing"
-            current.reconstruction.status = "running"
-            current.reconstruction.error = None
+            current.reconstruction = current.reconstruction.model_copy(update={
+                "status": "running", "phase": "avvio", "progress": 0.0, "error": None})
 
         session, _ = store().mutate(sid, start)
-        try:
-            hull, summary = await run_in_threadpool(_reconstruct, session,
-                                                    options or ScanReconstructOptions())
-        except ScanError as exc:
-            def fail(current):
-                current.state = "capturing"
-                current.reconstruction.status = "failed"
-                current.reconstruction.error = {
-                    "code": exc.code, "message": exc.message, "hint": exc.hint}
-
-            store().mutate(sid, fail)
-            return _fail(exc)
-        for name, data in (("scan.glb", hull.mesh.export(file_type="glb")),
-                           ("scan.stl", hull.mesh.export(file_type="stl"))):
-            (store()._dir(sid) / name).write_bytes(data)
-        processed = {frame.frame_id: frame for frame in session.frames}
-
-        def finish(current):
-            current.intrinsics = session.intrinsics
-            # Un toggle eseguito dal desktop mentre il calcolo era in corso conserva
-            # il proprio stato, ma riceve posa e qualità ricalcolate.
-            for frame in current.frames:
-                updated = processed.get(frame.frame_id)
-                if updated is not None:
-                    frame.pose = updated.pose
-                    frame.quality = updated.quality
-                    if frame.state != "excluded":
-                        frame.state = updated.state
-            current.reconstruction = current.reconstruction.model_copy(update=summary)
-            current.reconstruction.error = None
-            current.state = "ready"
-            current.coverage = update_coverage(current)
-
-        current, _ = store().mutate(sid, finish)
-        return store().public(current).model_dump()
+        chosen = options or ScanReconstructOptions()
+        asyncio.get_running_loop().create_task(_run_reconstruction(sid, session, chosen))
+        return store().public(session).model_dump()
     except ScanError as exc:
         return _fail(exc)
+
+
+async def _run_reconstruction(sid: str, session, options: ScanReconstructOptions):
+    """Elaborazione in background; l'esito finisce nella sessione su disco."""
+    import time
+    last = [0.0]
+
+    def report(phase_name, value):
+        # scrivere a ogni chiamata martellerebbe il disco: basta un aggiornamento
+        # ogni paio di secondi perché l'avanzamento sembri continuo
+        now = time.monotonic()
+        if now - last[0] < 2.0 and value < 1.0:
+            return
+        last[0] = now
+
+        def touch(current):
+            current.reconstruction = current.reconstruction.model_copy(update={
+                "phase": phase_name, "progress": round(float(value), 3)})
+
+        try:
+            store().mutate(sid, touch)
+        except ScanError:
+            pass
+
+    try:
+        hull, summary = await run_in_threadpool(_reconstruct, session, options, report)
+    except ScanError as exc:
+        def fail(current):
+            current.state = "capturing"
+            current.reconstruction = current.reconstruction.model_copy(update={
+                "status": "failed", "phase": "", "progress": 0.0,
+                "error": {"code": exc.code, "message": exc.message, "hint": exc.hint}})
+
+        try:
+            store().mutate(sid, fail)
+        except ScanError:
+            pass
+        return
+    except Exception:
+        log = __import__("logging").getLogger("uvicorn.error")
+        log.exception("ricostruzione non riuscita")
+
+        def crash(current):
+            current.state = "capturing"
+            current.reconstruction = current.reconstruction.model_copy(update={
+                "status": "failed", "phase": "", "progress": 0.0,
+                "error": {"code": "internal_error", "message": "Ricostruzione non riuscita.",
+                          "hint": "Riprova; i dettagli sono nel log del server."}})
+
+        try:
+            store().mutate(sid, crash)
+        except ScanError:
+            pass
+        return
+
+    for name, data in (("scan.glb", hull.mesh.export(file_type="glb")),
+                       ("scan.stl", hull.mesh.export(file_type="stl"))):
+        (store()._dir(sid) / name).write_bytes(data)
+
+    def finish(current):
+        current.reconstruction = current.reconstruction.model_copy(update=summary)
+        current.reconstruction.error = None
+        current.state = "ready"
+        current.coverage = update_coverage(current)
+
+    try:
+        store().mutate(sid, finish)
+    except ScanError:
+        pass
 
 
 @router.get("/sessions/{sid}/reconstruction")

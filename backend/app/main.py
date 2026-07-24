@@ -31,7 +31,7 @@ async def lifespan(_app):
         task.cancel()
 
 
-app = FastAPI(title="Gridfinity Photo Generator", version="1.0", lifespan=lifespan)
+app = FastAPI(title="Gridfinity Photo Generator", version="1.3.0", lifespan=lifespan)
 
 
 def clean_jobs(max_age_s=86400):
@@ -113,7 +113,8 @@ async def refine(req: RefineRequest):
     o = state.options
     outline = outline_from_mask(state.mask, req.simplify_mm, o.shape_mode, o.smooth, state.parallax, o.corner_radius_mm)
     poly = Polygon(outline); minx, miny, maxx, maxy = poly.bounds
-    return {"outline_mm": outline, "preview_png_b64": preview(state.rectified, state.mask),
+    return {"outline_mm": outline,
+            "preview_png_b64": preview(state.rectified, state.mask, outline),
             "bbox_mm": [round(maxx - minx, 2), round(maxy - miny, 2)], "area_mm2": round(poly.area, 2)}
 
 

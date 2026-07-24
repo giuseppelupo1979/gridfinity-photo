@@ -11,6 +11,7 @@ export type Frame = {
 
 export type Reconstruction = {
   status: "idle" | "running" | "done" | "failed" | "cancelled";
+  phase: string; progress: number;
   bbox_mm: number[] | null; height_mm: number | null; volume_cm3: number | null;
   watertight: boolean | null; voxel_size_mm: number | null;
   coverage_score: number | null; confidence_score: number | null;

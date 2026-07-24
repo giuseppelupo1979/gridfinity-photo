@@ -14,8 +14,11 @@ from tests.test_multiview_segmentation import scene
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
+    # come gestore di contesto: senza, TestClient apre e chiude un portale a ogni
+    # richiesta e i lavori in background verrebbero annullati appena avviati
     monkeypatch.setattr(scan_api, "STORE", ScanStore(tmp_path / "scans"))
-    return TestClient(app, raise_server_exceptions=False)
+    with TestClient(app, raise_server_exceptions=False) as ready_client:
+        yield ready_client
 
 
 def jpeg_of(image_bgr, quality=92):
@@ -49,6 +52,23 @@ def capture_session(client, elevations=(40.0, 12.0), count=10):
     return sid, token, accepted
 
 
+def reconstruct_and_wait(client, sid, token, timeout_s=180):
+    """La ricostruzione è un lavoro in background: si avvia e se ne segue lo stato."""
+    import time
+    start = client.post(f"/api/scan/sessions/{sid}/reconstruct", json={},
+                        headers={"X-Scan-Token": token})
+    if start.status_code != 200:
+        return start, None
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        state = client.get(f"/api/scan/sessions/{sid}",
+                           headers={"X-Scan-Token": token}).json()
+        if state["reconstruction"]["status"] in ("done", "failed"):
+            return start, state
+        time.sleep(0.3)
+    raise AssertionError("ricostruzione non conclusa entro il tempo previsto")
+
+
 def test_full_capture_and_reconstruction(client):
     sid, token, accepted = capture_session(client)
     assert accepted >= 12, f"troppe foto rifiutate: {accepted} accettate"
@@ -61,10 +81,9 @@ def test_full_capture_and_reconstruction(client):
     assert coverage["largest_gap_deg"] <= 90
     assert all(f["pose"] for f in state["frames"] if f["state"] == "accepted")
 
-    result = client.post(f"/api/scan/sessions/{sid}/reconstruct", json={},
-                         headers={"X-Scan-Token": token})
-    assert result.status_code == 200, result.text
-    reconstruction = result.json()["reconstruction"]
+    start, final = reconstruct_and_wait(client, sid, token)
+    assert start.status_code == 200, start.text
+    reconstruction = final["reconstruction"]
     assert reconstruction["status"] == "done" and reconstruction["watertight"]
     # Oggetto vero 80 × 40 × 30. Il visual hull è per costruzione un sovra-insieme e
     # gli intrinseci sono stimati dalle sole viste planari: l'eccesso misurato arriva
@@ -94,8 +113,8 @@ def test_scan_footprint_generates_a_bin(client):
     """Il pezzo che dà senso a tutto: l'impronta scansionata deve alimentare il
     generatore esistente senza passaggi manuali."""
     sid, token, _ = capture_session(client)
-    reconstruction = client.post(f"/api/scan/sessions/{sid}/reconstruct", json={},
-                                 headers={"X-Scan-Token": token}).json()["reconstruction"]
+    _, final = reconstruct_and_wait(client, sid, token)
+    reconstruction = final["reconstruction"]
     height = reconstruction["height_mm"]
     suggested_z = max(1, int(np.ceil((height + 6.0) / 7)))     # tasca + pavimento
     generated = client.post("/api/generate", json={
@@ -154,11 +173,10 @@ def test_reconstruction_without_enough_views_explains_what_to_do(client):
     r = client.post("/api/scan/sessions", json={}).json()
     sid, token = r["session"]["id"], r["token"]
     send(client, sid, token, "solo-una", photo(35.0, 0))
-    failed = client.post(f"/api/scan/sessions/{sid}/reconstruct", json={},
-                         headers={"X-Scan-Token": token})
-    assert failed.status_code == 422
-    body = failed.json()
-    assert body["code"] == "not_enough_views" and body["hint"]
+    _, final = reconstruct_and_wait(client, sid, token, timeout_s=60)
+    error = final["reconstruction"]["error"]
+    assert final["reconstruction"]["status"] == "failed"
+    assert error["code"] == "not_enough_views" and error["hint"]
     state = client.get(f"/api/scan/sessions/{sid}", headers={"X-Scan-Token": token}).json()
     assert state["reconstruction"]["status"] == "failed"
     assert state["reconstruction"]["error"]["code"] == "not_enough_views"
@@ -181,3 +199,44 @@ def test_download_before_reconstruction_is_a_clear_404(client):
     sid, token = r["session"]["id"], r["token"]
     missing = client.get(f"/api/scan/sessions/{sid}/scan.glb", headers={"X-Scan-Token": token})
     assert missing.status_code == 404 and missing.json()["hint"]
+
+
+def test_reconstruction_runs_in_background_with_progress(client):
+    """Su venti scatti a piena risoluzione l'elaborazione dura minuti: tenerla dentro
+    la richiesta la rendeva ostaggio dei timeout di proxy e browser, e una risposta
+    persa lasciava l'interfaccia bloccata su «ricostruzione in corso» a lavoro finito.
+    L'avvio deve quindi rispondere subito e lo stato leggersi dalla sessione."""
+    import time
+    sid, token, _ = capture_session(client)
+    started = time.time()
+    kickoff = client.post(f"/api/scan/sessions/{sid}/reconstruct", json={},
+                          headers={"X-Scan-Token": token})
+    elapsed = time.time() - started
+    assert kickoff.status_code == 200, kickoff.text
+    assert elapsed < 3.0, f"l'avvio ha bloccato la richiesta per {elapsed:.1f}s"
+    assert kickoff.json()["reconstruction"]["status"] == "running"
+
+    seen = set()
+    for _ in range(200):
+        state = client.get(f"/api/scan/sessions/{sid}",
+                           headers={"X-Scan-Token": token}).json()["reconstruction"]
+        seen.add(state["phase"])
+        if state["status"] in ("done", "failed"):
+            break
+        time.sleep(0.5)
+    assert state["status"] == "done", f"non conclusa: {state}"
+    assert state["progress"] == 1.0
+    assert seen - {"", "avvio"}, f"nessuna fase riportata durante il lavoro: {seen}"
+    assert state["bbox_mm"] and state["watertight"]
+
+
+def test_second_reconstruction_is_refused_while_running(client):
+    """Due click sul pulsante non devono avviare due elaborazioni sullo stesso
+    volume: sono minuti di CPU su una macchina che ne ha poca."""
+    sid, token, _ = capture_session(client)
+    first = client.post(f"/api/scan/sessions/{sid}/reconstruct", json={},
+                        headers={"X-Scan-Token": token})
+    assert first.status_code == 200
+    second = client.post(f"/api/scan/sessions/{sid}/reconstruct", json={},
+                         headers={"X-Scan-Token": token})
+    assert second.status_code == 409 and second.json()["code"] == "already_running"

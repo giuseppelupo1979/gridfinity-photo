@@ -168,3 +168,5 @@ header .credit strong{color:#172126;font-weight:700}
 .msensors p{display:grid;grid-template-columns:75px 1fr;gap:7px;margin:0;padding:7px 9px;border-left:3px solid #ed684b;background:#fff;border-radius:0 8px 8px 0;font-size:11px}
 .msensors p.ok{border-left-color:#4caf7d;background:#edf8f2}
 .msensors p strong{font-size:10px}
+.scanbar{display:block;height:5px;margin-top:6px;background:#e2ddd4;border-radius:99px;overflow:hidden;max-width:280px}
+.scanbar>span{display:block;height:100%;background:#ed684b;border-radius:99px;transition:width .4s ease}
