@@ -11,8 +11,14 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY backend backend
+# le coordinate del tappetino servono a ogni stima di posa, e il PDF è scaricabile
+# dall'interfaccia: senza assets/ la scansione non parte nemmeno
+COPY assets assets
 COPY --from=frontend /app/frontend/dist frontend/dist
 RUN mkdir jobs
 EXPOSE 8000
-CMD ["uvicorn","backend.app.main:app","--host","0.0.0.0","--port","8000"]
+# --proxy-headers: dietro Caddy lo schema reale è https, e senza questo l'URL del
+# QR uscirebbe in http
+CMD ["uvicorn","backend.app.main:app","--host","0.0.0.0","--port","8000", \
+     "--proxy-headers","--forwarded-allow-ips","*"]
 
