@@ -162,6 +162,47 @@ mai sotto il vero, mai oltre +7 mm.
 
 Test: 64 verdi in totale.
 
+## M5 (parte backend) — Segmentazione multi-vista ✅
+
+File nuovi: `backend/app/multiview_segmentation.py`,
+`tests/test_multiview_segmentation.py` (9 test). Resta da fare la galleria di
+correzione lato desktop (parte UI, va con M3/M7).
+
+Rispetto alla foto singola cambia una cosa sostanziale: qui la posa è nota,
+quindi si sa **esattamente** dove finisce il tappetino nell'immagine. Da lì le
+tre classi: oggetto, fondo certo (il foglio), incerto.
+
+### Il compromesso centrale, risolto misurando il contrasto
+
+Clippare l'oggetto alla regione del tappetino sembrava la scelta prudente, ma
+rendeva **inutili proprio le viste basse**: lì la parte alta dell'oggetto esce
+dal foglio e si staglia contro la stanza, finiva fra i pixel incerti e
+l'altezza non si stringeva più (43 mm invece di 30 nel test end-to-end).
+
+Soluzione: si modella anche il colore della stanza e si misura quanto
+l'oggetto se ne distingue. Se il contrasto è netto, fuori dal tappetino si può
+scavare e le viste basse fanno il loro lavoro; se oggetto e ambiente si
+somigliano, quella regione resta incerta e si preferisce un ingombro
+abbondante. Il valore `room_contrast` e il flag `room_is_certain` finiscono nei
+metadati del fotogramma, quindi la scelta è ispezionabile e non nascosta.
+
+Un anello attorno all'oggetto resta comunque incerto: il bordo esatto non lo si
+conosce al pixel, e scavare troppo vicino eroderebbe la forma.
+
+### Errore trovato durante l'implementazione
+
+Applicare il criterio "diverso dal bianco della carta" a tutta l'immagine
+marcava come oggetto **l'intera stanza** (un'unica componente da 1,36 milioni
+di pixel): ovvio a posteriori, la stanza non è bianca. Ogni modello di colore
+vale solo nella propria regione.
+
+Verificati anche: oggetto scuro e oggetto chiaro (IoU > 0,85), marker stampati
+mai scambiati per oggetto (nemmeno dopo il rifinimento GrabCut, che può
+sconfinare), ombra proiettata rifiutata, maschere vuote/piene/che toccano il
+bordo segnalate in rosso, correzioni manuali col pennello.
+
+Test: 73 verdi in totale.
+
 ## Prossimo passo — M3
 
 QR di pairing già servito da `/api/scan/qr/{id}.svg`. Manca la pagina mobile
