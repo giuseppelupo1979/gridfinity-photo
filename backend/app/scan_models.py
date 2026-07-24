@@ -43,6 +43,11 @@ class CameraIntrinsics(BaseModel):
     fy: float
     cx: float
     cy: float
+    # Dimensioni dell'immagine da cui questi valori sono stati ricavati: senza,
+    # non si può sapere a quale scala e orientamento si riferiscono, e applicarli
+    # a un fotogramma diverso sposta il centro ottico di centinaia di pixel.
+    ref_width: int = 0
+    ref_height: int = 0
     dist: list[float] = []
     source: Literal["exif", "exif_refined", "planar_refined", "fallback_fov"] = "fallback_fov"
     reduced_accuracy: bool = True

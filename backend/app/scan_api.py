@@ -12,7 +12,8 @@ from starlette.concurrency import run_in_threadpool
 from .camera_pose import PoseError, load_mat_spec, scale_from_ruler
 from .scan_models import (FramePatch, MatScaleRequest, PairRequest, ScanReconstructOptions,
                           ScanSessionCreate)
-from .scan_pipeline import analyse_frame, refine_calibration, update_coverage, usable_frames
+from .scan_pipeline import (analyse_frame, refine_calibration, reprojection_limit,
+                            update_coverage, usable_frames)
 from .scan_quality import confidence, height_uncertainty_mm, warnings_for
 from .scan_sessions import ScanError, ScanStore
 
@@ -393,6 +394,8 @@ def _reconstruct(session, options: ScanReconstructOptions):
     except HullError as exc:
         raise ScanError(422, exc.code, exc.message, exc.hint) from exc
 
+    sizes = [(f.get("width") or 0, f.get("height") or 0) for f in frames]
+    frame_size = max(sizes, key=lambda wh: max(wh)) if any(max(s) for s in sizes) else (0, 0)
     elevations = [f["elevation_deg"] for f in frames]
     poses = [(f["azimuth_deg"], f["elevation_deg"]) for f in frames]
     from .scan_quality import coverage as coverage_of
@@ -416,8 +419,11 @@ def _reconstruct(session, options: ScanReconstructOptions):
         "watertight": hull.watertight,
         "voxel_size_mm": round(hull.voxel_mm * scale, 4),
         "coverage_score": info["coverage_score"],
-        "confidence_score": confidence(info["coverage_score"],
-                                       [f["reprojection_error_px"] for f in frames], excluded),
+        # la soglia di riferimento è quella davvero applicata agli scatti, che
+        # dipende dalla loro risoluzione
+        "confidence_score": confidence(
+            info["coverage_score"], [f["reprojection_error_px"] for f in frames], excluded,
+            reproj_limit=reprojection_limit(*frame_size)),
         "height_tolerance_mm": tolerance,
         "footprint_mm": footprint,
         "warnings": warnings_for(info, min(elevations) if elevations else None,

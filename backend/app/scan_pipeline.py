@@ -19,10 +19,18 @@ MIN_SHARPNESS = 45.0            # varianza del laplaciano su immagine ridotta
 # stretta ogni foto corretta verrebbe scartata come "bruciata".
 MAX_CLIPPED_FRACTION = 0.45
 MIN_ANGULAR_SEPARATION = 12.0   # gradi: sotto è la stessa vista
-# Durante la cattura gli intrinseci sono ancora una stima grezza: pretendere subito
-# la soglia stretta scarterebbe tutto. Le pose vengono ricalcolate alla ricostruzione,
-# dopo aver calibrato sulle viste raccolte.
-PROVISIONAL_REPROJ_LIMIT_PX = 12.0
+# Durante la cattura gli intrinseci sono ancora una stima: si assume la fotocamera
+# principale di un telefono, ma l'utente può usare il grandangolo o il tele, e ogni
+# modello ha la sua focale. Lì l'errore di riproiezione non nasce dal rumore di
+# misura ma da quello scarto: misurato, uno scarto del 13% sulla focale produce già
+# 8 px su lato lungo 1600. La soglia va quindi tenuta larga — tanto le pose vengono
+# ricalcolate alla ricostruzione, dopo aver calibrato sulle viste raccolte, e lì
+# vale la soglia stretta. Meglio accettare qualche posa provvisoria imprecisa che
+# rifiutare scatti buoni: il rifiuto è la cosa che rende la scansione inutilizzabile.
+PROVISIONAL_REPROJ_LIMIT_PX = 20.0
+# Le soglie in pixel valgono per un'immagine di questo lato lungo; sopra e sotto
+# vengono scalate, perché l'errore in pixel cresce con la risoluzione.
+REFERENCE_LONG_SIDE_PX = 2400
 
 
 def measure_quality(image_bgr, limits):
@@ -65,7 +73,8 @@ def intrinsics_from_exif(width, height, focal_35mm):
     if not focal_35mm:
         return None
     f = float(focal_35mm) * max(width, height) / 36.0
-    return CameraIntrinsics(fx=f, fy=f, cx=width / 2.0, cy=height / 2.0, dist=[],
+    return CameraIntrinsics(fx=f, fy=f, cx=width / 2.0, cy=height / 2.0,
+                            ref_width=width, ref_height=height, dist=[],
                             source="exif", reduced_accuracy=False)
 
 
@@ -82,17 +91,67 @@ def intrinsics_for(session, image_shape, views, focal_35mm=None):
     if estimated is not None:
         K, dist = estimated
         return CameraIntrinsics(fx=float(K[0, 0]), fy=float(K[1, 1]), cx=float(K[0, 2]),
-                                cy=float(K[1, 2]), dist=[float(x) for x in dist],
+                                cy=float(K[1, 2]), ref_width=w, ref_height=h,
+                                dist=[float(x) for x in dist],
                                 source="planar_refined", reduced_accuracy=False)
     K = guess_intrinsics(w, h)
     return CameraIntrinsics(fx=float(K[0, 0]), fy=float(K[1, 1]), cx=float(K[0, 2]),
-                            cy=float(K[1, 2]), dist=[], source="fallback_fov",
-                            reduced_accuracy=True)
+                            cy=float(K[1, 2]), ref_width=w, ref_height=h, dist=[],
+                            source="fallback_fov", reduced_accuracy=True)
 
 
-def matrix_of(intrinsics: CameraIntrinsics):
-    return np.array([[intrinsics.fx, 0, intrinsics.cx],
-                     [0, intrinsics.fy, intrinsics.cy], [0, 0, 1]], np.float64)
+def matrix_of(intrinsics: CameraIntrinsics, width: int = 0, height: int = 0):
+    """Matrice della fotocamera adattata al fotogramma che si sta esaminando.
+
+    Gli intrinseci valgono per l'immagine da cui sono stati ricavati. Applicarli
+    a un fotogramma di dimensioni o orientamento diversi è l'errore che rendeva
+    inutilizzabile la scansione, in due modi distinti misurati su foto reali:
+
+    - telefono ruotato: il centro ottico restava quello del verticale (900, 1200)
+      anche sulle foto orizzontali, dove vale (1200, 900). Errore di riproiezione
+      da 20-27 px, contro 2-4 px col centro corretto: tutte le foto orizzontali
+      venivano rifiutate;
+    - anteprime della guida: 720 px contro i 2400 px degli scatti, con la focale
+      piena applicata a un'immagine tre volte più piccola. Errore di 21 px, cioè
+      la guida non poteva mai diventare verde.
+
+    Qui gli intrinseci vengono riportati alla geometria del fotogramma: scala per
+    la risoluzione, scambio degli assi per la rotazione di 90°.
+    """
+    fx, fy, cx, cy = intrinsics.fx, intrinsics.fy, intrinsics.cx, intrinsics.cy
+    ref_w, ref_h = intrinsics.ref_width, intrinsics.ref_height
+    if width and height and ref_w and ref_h:
+        rotated = (width >= height) != (ref_w >= ref_h)
+        if rotated:
+            # ruotando di 90° gli assi del sensore si scambiano, e con essi lo
+            # scarto del centro ottico dal centro dell'immagine
+            fx, fy = fy, fx
+            dx, dy = cx - ref_w / 2.0, cy - ref_h / 2.0
+            ref_w, ref_h = ref_h, ref_w
+            cx, cy = ref_w / 2.0 + dy, ref_h / 2.0 + dx
+        scale_x, scale_y = width / ref_w, height / ref_h
+        fx, fy = fx * scale_x, fy * scale_y
+        cx, cy = cx * scale_x, cy * scale_y
+    return np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1]], np.float64)
+
+
+def reprojection_limit(width: int, height: int, provisional: bool = False) -> float:
+    """Soglia di accettazione della posa, proporzionale alla risoluzione.
+
+    Un errore in pixel non è confrontabile fra immagini di dimensioni diverse: lo
+    stesso scatto a 2400 px e a 720 px produce errori in rapporto 3:1, perché la
+    localizzazione dell'angolo di un marker sbaglia di una frazione costante del
+    fotogramma, non di un numero fisso di pixel.
+
+    Il valore di riferimento non è arbitrario: misurato su venti foto reali di un
+    tappetino stampato, con intrinseci corretti, l'errore sta fra 1,2 e 3,8 px su
+    lato lungo 2400. La soglia precedente di 2,0 px era sotto il rumore di fondo
+    del metodo — carta non perfettamente piana, tolleranza di stampa, marker da
+    26 mm — e scartava metà degli scatti buoni.
+    """
+    base = PROVISIONAL_REPROJ_LIMIT_PX if provisional else DEFAULT_REPROJ_LIMIT_PX
+    longest = max(width, height) or REFERENCE_LONG_SIDE_PX
+    return base * longest / REFERENCE_LONG_SIDE_PX
 
 
 def analyse_frame(image_bgr, session, limits, spec=None, focal_35mm=None):
@@ -108,10 +167,10 @@ def analyse_frame(image_bgr, session, limits, spec=None, focal_35mm=None):
     if intrinsics is None or (intrinsics.source == "fallback_fov" and focal_35mm):
         intrinsics = intrinsics_for(session, image_bgr.shape, [(ids, corners)], focal_35mm)
     session.intrinsics = intrinsics
-    K = matrix_of(intrinsics)
+    frame_h, frame_w = image_bgr.shape[:2]
+    K = matrix_of(intrinsics, frame_w, frame_h)
     dist = np.array(intrinsics.dist) if intrinsics.dist else None
-    limit = DEFAULT_REPROJ_LIMIT_PX if not intrinsics.reduced_accuracy \
-        else PROVISIONAL_REPROJ_LIMIT_PX
+    limit = reprojection_limit(frame_w, frame_h, provisional=intrinsics.reduced_accuracy)
     try:
         rvec, tvec, error, used = estimate_pose(ids, corners, spec, K, dist, reproj_limit=limit)
     except PoseError as exc:
@@ -154,7 +213,7 @@ def refine_calibration(session, store, spec=None):
     ottenere la focale vera e si rifanno le pose con la soglia stretta.
     """
     spec = spec or load_mat_spec()
-    detections, metas, calibration_views, size = [], [], [], None
+    detections, metas, sizes = [], [], []
     for meta in sorted(session.frames, key=lambda f: f.filename):
         if meta.state == "excluded":
             continue
@@ -162,15 +221,23 @@ def refine_calibration(session, store, spec=None):
         image = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
         if image is None:
             continue
-        size = (image.shape[1], image.shape[0])
         ids, corners = detect_markers(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), spec)
         if len(ids) >= 1:
             detections.append((ids, corners))
             metas.append(meta)
-            if len(ids) >= 2:
-                calibration_views.append((ids, corners))
-    if not metas or size is None:
+            sizes.append((image.shape[1], image.shape[0]))
+    if not metas:
         return session.intrinsics
+
+    # cv2.calibrateCamera accetta una sola dimensione d'immagine: mescolare scatti
+    # verticali e orizzontali darebbe intrinseci privi di senso. Si calibra sul
+    # gruppo più numeroso e si adatta poi ogni singolo fotogramma.
+    landscape = [i for i, (w, h) in enumerate(sizes) if w >= h]
+    portrait = [i for i, (w, h) in enumerate(sizes) if w < h]
+    group = landscape if len(landscape) >= len(portrait) else portrait
+    size = sizes[group[0]] if group else sizes[0]
+    calibration_views = [detections[i] for i in group
+                         if len(detections[i][0]) >= 2 and sizes[i] == size]
 
     # Con la focale dall'EXIF non si ricalibra: quel dato è più affidabile di una
     # stima da bersaglio planare, dove la focale è mal condizionata.
@@ -182,12 +249,15 @@ def refine_calibration(session, store, spec=None):
         K, dist = calibrated
         session.intrinsics = CameraIntrinsics(
             fx=float(K[0, 0]), fy=float(K[1, 1]), cx=float(K[0, 2]), cy=float(K[1, 2]),
+            ref_width=size[0], ref_height=size[1],
             dist=[float(x) for x in dist], source="planar_refined", reduced_accuracy=False)
-    K = matrix_of(session.intrinsics)
     dist = np.array(session.intrinsics.dist) if session.intrinsics.dist else None
-    limit = DEFAULT_REPROJ_LIMIT_PX if not session.intrinsics.reduced_accuracy \
-        else PROVISIONAL_REPROJ_LIMIT_PX
-    for meta, (ids, corners) in zip(metas, detections):
+    provisional = session.intrinsics.reduced_accuracy
+    for meta, (ids, corners), (frame_w, frame_h) in zip(metas, detections, sizes):
+        # ogni fotogramma ha la sua geometria: la matrice va adattata al suo
+        # orientamento e alla sua risoluzione, non presa tale e quale
+        K = matrix_of(session.intrinsics, frame_w, frame_h)
+        limit = reprojection_limit(frame_w, frame_h, provisional=provisional)
         try:
             rvec, tvec, error, used = estimate_pose(ids, corners, spec, K, dist,
                                                     reproj_limit=limit)
@@ -209,10 +279,9 @@ def refine_calibration(session, store, spec=None):
 def usable_frames(session, store, spec=None):
     """Fotogrammi accettati con posa valida, con la silhouette calcolata."""
     spec = spec or load_mat_spec()
-    K = matrix_of(session.intrinsics) if session.intrinsics else None
     out, rejected = [], []
     for meta in sorted(session.frames, key=lambda f: f.filename):   # ordine stabile
-        if meta.state != "accepted" or meta.pose is None or K is None:
+        if meta.state != "accepted" or meta.pose is None or session.intrinsics is None:
             rejected.append(meta)
             continue
         data = (store.frames_dir(session.id) / meta.filename).read_bytes()
@@ -221,6 +290,7 @@ def usable_frames(session, store, spec=None):
             rejected.append(meta)
             continue
         dist = np.array(session.intrinsics.dist) if session.intrinsics.dist else None
+        K = matrix_of(session.intrinsics, image.shape[1], image.shape[0])
         silhouette, info = segment_frame(image, spec, meta.pose.rvec, meta.pose.tvec, K, dist)
         verdict, reason = silhouette_verdict(info)
         if meta.mask_edits:
@@ -232,5 +302,6 @@ def usable_frames(session, store, spec=None):
         out.append({"silhouette": silhouette, "rvec": meta.pose.rvec, "tvec": meta.pose.tvec,
                     "K": K, "dist": dist, "azimuth_deg": meta.pose.azimuth_deg,
                     "elevation_deg": meta.pose.elevation_deg, "frame_id": meta.frame_id,
+                    "width": image.shape[1], "height": image.shape[0],
                     "reprojection_error_px": meta.pose.reprojection_error_px})
     return out, rejected

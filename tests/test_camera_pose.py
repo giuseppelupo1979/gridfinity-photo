@@ -2,9 +2,9 @@ import cv2
 import numpy as np
 import pytest
 from backend.app.camera_pose import (PoseError, calibrate_from_views, camera_position_mm,
-                                     detect_markers, estimate_pose, load_mat_spec,
-                                     mat_geometry_error, project_points_mm, scale_from_ruler,
-                                     spherical_from_position)
+                                     detect_markers, estimate_pose, guess_intrinsics,
+                                     load_mat_spec, mat_geometry_error, project_points_mm,
+                                     scale_from_ruler, spherical_from_position)
 from tests.scan_scene import intrinsics, orbit_poses, render_mat, scene_frames
 
 
@@ -235,3 +235,52 @@ def test_refined_intrinsics_recompute_even_single_marker_poses(tmp_path, monkeyp
     monkeypatch.setattr(scan_pipeline, "estimate_pose", fake_pose)
     scan_pipeline.refine_calibration(session, store, spec={})
     assert calls == [2, 2, 2, 1], "anche la posa con un marker va ricalcolata con la nuova K"
+
+
+def test_fallback_focal_uses_the_long_side():
+    """Il campo visivo riguarda il lato lungo del sensore, non la larghezza
+    dell'immagine: col telefono in verticale i due non coincidono. Legare la stima
+    alla larghezza sottostimava la focale del 23% su ogni scatto verticale, e con
+    una focale così sbagliata nessuna posa risultava precisa."""
+    from backend.app.camera_pose import TYPICAL_PHONE_EQUIV_MM
+    expected = TYPICAL_PHONE_EQUIV_MM * 2400 / 36.0
+    portrait = guess_intrinsics(1800, 2400)
+    landscape = guess_intrinsics(2400, 1800)
+    assert abs(portrait[0, 0] - expected) < 1.0
+    assert abs(landscape[0, 0] - expected) < 1.0, "verticale e orizzontale devono concordare"
+    assert portrait[0, 2] == 900 and portrait[1, 2] == 1200, "centro al centro dell'immagine"
+
+
+def test_intrinsics_follow_frame_geometry():
+    """Gli intrinseci valgono per l'immagine da cui vengono: applicarli tali e
+    quali a un fotogramma ruotato o di altra risoluzione sposta il centro ottico
+    di centinaia di pixel. Era la causa del rifiuto di ogni scatto orizzontale."""
+    from backend.app.scan_models import CameraIntrinsics
+    from backend.app.scan_pipeline import matrix_of
+    intr = CameraIntrinsics(fx=1733, fy=1733, cx=900, cy=1200,
+                            ref_width=1800, ref_height=2400, source="exif",
+                            reduced_accuracy=False)
+
+    same = matrix_of(intr, 1800, 2400)
+    assert (same[0, 2], same[1, 2]) == (900, 1200)
+
+    rotated = matrix_of(intr, 2400, 1800)          # stesso telefono, girato
+    assert (rotated[0, 2], rotated[1, 2]) == (1200, 900), "centro non rimappato"
+    assert abs(rotated[0, 0] - 1733) < 1e-6
+
+    preview = matrix_of(intr, 540, 720)            # anteprima della guida live
+    assert abs(preview[0, 0] - 1733 * 0.3) < 1e-6, "focale non riscalata"
+    assert (preview[0, 2], preview[1, 2]) == (270, 360)
+
+    assert matrix_of(intr)[0, 2] == 900, "senza dimensioni resta il riferimento"
+
+
+def test_reprojection_limit_scales_with_resolution():
+    """Lo stesso scatto a 2400 e a 720 px produce errori in rapporto 3:1: una
+    soglia fissa in pixel sarebbe severa sulle anteprime e lasca sugli scatti."""
+    from backend.app.scan_pipeline import reprojection_limit
+    full = reprojection_limit(1800, 2400)
+    preview = reprojection_limit(540, 720)
+    assert abs(preview / full - 0.3) < 1e-6
+    assert reprojection_limit(1800, 2400, provisional=True) > full
+    assert reprojection_limit(0, 0) == full, "senza dimensioni vale il riferimento"

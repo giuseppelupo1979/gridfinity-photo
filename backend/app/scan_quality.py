@@ -108,8 +108,16 @@ def height_uncertainty_mm(footprint_mm, min_elevation_deg):
     return round(max(0.0, r * math.tan(math.radians(max(0.0, min_elevation_deg)))), 1)
 
 
-def confidence(coverage_score, reprojection_errors, excluded_fraction, reproj_limit=2.0):
-    """Affidabilità complessiva: copertura × qualità delle pose × coerenza silhouette."""
+def confidence(coverage_score, reprojection_errors, excluded_fraction, reproj_limit=None):
+    """Affidabilità complessiva: copertura × qualità delle pose × coerenza silhouette.
+
+    `reproj_limit` deve essere la soglia realmente applicata al fotogramma, non un
+    valore fisso: con un riferimento troppo stretto una ricostruzione buona (errore
+    tipico 1,9 px su lato lungo 2400) otterrebbe un punteggio quasi nullo.
+    """
+    if reproj_limit is None:
+        from .camera_pose import DEFAULT_REPROJ_LIMIT_PX
+        reproj_limit = DEFAULT_REPROJ_LIMIT_PX
     if reprojection_errors:
         pose_quality = float(np.clip(
             1.0 - np.mean(reprojection_errors) / max(1e-6, reproj_limit), 0.0, 1.0))

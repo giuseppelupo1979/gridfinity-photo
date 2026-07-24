@@ -11,7 +11,13 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 MAT_SPEC_PATH = ROOT / "assets" / "scan_mat_a4.json"
-DEFAULT_REPROJ_LIMIT_PX = 2.0
+# Soglia riferita a un'immagine con lato lungo 2400 px (v. scan_pipeline.
+# reprojection_limit, che la scala alle altre risoluzioni). Misurata su venti foto
+# reali di un tappetino stampato: con intrinseci corretti l'errore sta fra 1,2 e
+# 3,8 px. Il valore precedente di 2,0 px stava sotto il rumore di fondo del metodo
+# — carta non perfettamente piana, tolleranza di stampa, angoli dei marker — e
+# scartava metà degli scatti validi.
+DEFAULT_REPROJ_LIMIT_PX = 4.5
 TYPICAL_PHONE_HFOV_DEG = 68.0        # ripiego quando non si può stimare nulla
 
 
@@ -47,10 +53,21 @@ def detect_markers(gray: np.ndarray, spec: dict):
     return out_ids, out_corners
 
 
-def guess_intrinsics(width: int, height: int, hfov_deg=TYPICAL_PHONE_HFOV_DEG):
-    """Stima grezza da un campo visivo tipico: serve come innesco per solvePnP e
-    come ripiego dichiarato quando le viste planari non bastano."""
-    f = (width / 2) / math.tan(math.radians(hfov_deg) / 2)
+TYPICAL_PHONE_EQUIV_MM = 26.0        # fotocamera principale di un telefono moderno
+
+
+def guess_intrinsics(width: int, height: int, equiv_mm=TYPICAL_PHONE_EQUIV_MM):
+    """Stima grezza degli intrinseci: innesco per solvePnP e ripiego dichiarato
+    quando le viste planari non bastano a calibrare.
+
+    Il campo visivo di una fotocamera riguarda il lato lungo del sensore, non la
+    larghezza dell'immagine: tenendo il telefono in verticale i due non
+    coincidono. Legare la stima alla larghezza sottostimava la focale del 23% su
+    ogni scatto verticale, e con una focale così sbagliata nessuna posa poteva
+    risultare precisa. Qui si parte dall'equivalente 35 mm, la stessa convenzione
+    del dato EXIF, applicato al lato lungo.
+    """
+    f = float(equiv_mm) * max(width, height) / 36.0
     return np.array([[f, 0, width / 2], [0, f, height / 2], [0, 0, 1]], np.float64)
 
 

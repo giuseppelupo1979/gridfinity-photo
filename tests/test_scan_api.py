@@ -162,24 +162,25 @@ def test_mat_scale_from_ruler(client):
 
 def test_qr_travels_in_the_create_response_not_as_a_public_url(client):
     """Un <img src> non può mandare l'header di autenticazione, e un endpoint QR
-    pubblico esporrebbe il token a chiunque conosca l'id della sessione."""
+    pubblico esporrebbe il token a chiunque conosca l'id della sessione.
+
+    Il contenuto si verifica ricodificando lo stesso indirizzo e confrontando le
+    matrici: segno è deterministico, mentre decodificare l'immagine con OpenCV dava
+    un test che passava o falliva a caso.
+    """
     import base64
-    import cv2
     import segno
     _, _, body = new_session(client)
     assert body["qr_svg"].startswith("data:image/svg+xml;base64,")
     svg = base64.b64decode(body["qr_svg"].split(",", 1)[1]).decode()
     assert svg.lstrip().startswith("<?xml") and "<svg" in svg
 
-    # un QR è una matrice di moduli, non contiene l'URL come testo: si verifica
-    # rasterizzando la stessa matrice e decodificandola davvero
-    qr = segno.make(body["mobile_url"], error="m")
-    matrix = np.array([[0 if bit else 255 for bit in row] for row in qr.matrix_iter(border=4)],
-                      np.uint8)
-    big = cv2.resize(matrix, None, fx=8, fy=8, interpolation=cv2.INTER_NEAREST)
-    decoded, _, _ = cv2.QRCodeDetector().detectAndDecode(big)
-    assert decoded == body["mobile_url"], "il QR non porta l'indirizzo della pagina mobile"
-    assert body["token"] in decoded.split("#", 1)[1], "il token deve stare nel fragment"
+    expected = segno.make(body["mobile_url"], error="m")
+    buf = io.BytesIO()
+    expected.save(buf, kind="svg", scale=6, border=2, dark="#172126", light="#ffffff")
+    assert svg == buf.getvalue().decode(), "il QR non codifica l'indirizzo della pagina mobile"
+    assert body["token"] in body["mobile_url"].split("#", 1)[1], \
+        "il token deve stare nel fragment"
 
 
 def test_qr_points_at_an_address_the_phone_can_reach(client, monkeypatch):
