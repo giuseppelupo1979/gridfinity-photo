@@ -1,5 +1,7 @@
 # Gridfinity Photo
 
+*Progettato e sviluppato da **Giuseppe Lupo***
+
 Webapp **100 % locale** che trasforma la foto di un oggetto appoggiato su un foglio A4
 in un bin Gridfinity su misura, esportabile in **STL** e **3MF**. Il foglio A4 fa da
 riferimento metrico: nessuna API esterna, nessun CDN, nessuna telemetria — le immagini
