@@ -150,6 +150,16 @@ def test_cleanup_removes_old_sessions(client, tmp_path):
     assert not scan_api.STORE._dir(sid).exists()
 
 
+def test_mat_scale_from_ruler(client):
+    sid, token, _ = new_session(client)
+    ok = client.post(f"/api/scan/sessions/{sid}/mat-scale", json={"measured_mm": 100.4},
+                     headers={"X-Scan-Token": token})
+    assert ok.status_code == 200 and abs(ok.json()["mat_scale_factor"] - 1.004) < 1e-6
+    bad = client.post(f"/api/scan/sessions/{sid}/mat-scale", json={"measured_mm": 94},
+                      headers={"X-Scan-Token": token})
+    assert bad.status_code == 422 and bad.json()["code"] == "print_scale_wrong"
+
+
 def test_qr_is_generated_locally_as_svg(client):
     sid, token, _ = new_session(client)
     r = client.get(f"/api/scan/qr/{sid}.svg", headers={"X-Scan-Token": token})

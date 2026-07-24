@@ -8,7 +8,8 @@ import json
 from pathlib import Path
 from fastapi import APIRouter, File, Form, Header, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
-from .scan_models import FramePatch, PairRequest, ScanSessionCreate
+from .camera_pose import PoseError, scale_from_ruler
+from .scan_models import FramePatch, MatScaleRequest, PairRequest, ScanSessionCreate
 from .scan_sessions import ScanError, ScanStore
 
 router = APIRouter(prefix="/api/scan", tags=["scan"])
@@ -76,6 +77,23 @@ async def pair(sid: str, req: PairRequest):
         session.state = "paired"
         store().save(session)
         return store().public(session).model_dump()
+    except ScanError as exc:
+        return _fail(exc)
+
+
+@router.post("/sessions/{sid}/mat-scale")
+async def set_mat_scale(sid: str, req: MatScaleRequest, x_scan_token: str | None = Header(None)):
+    """La scala di stampa non è ricavabile dalle immagini: la misura l'utente."""
+    try:
+        session = _auth(sid, x_scan_token)
+        try:
+            session.mat_scale_factor = scale_from_ruler(req.measured_mm)
+        except PoseError as exc:
+            return JSONResponse(status_code=422,
+                                content={"code": exc.code, "message": exc.message, "hint": exc.hint})
+        store().save(session)
+        return {"mat_scale_factor": session.mat_scale_factor,
+                "session": store().public(session).model_dump()}
     except ScanError as exc:
         return _fail(exc)
 

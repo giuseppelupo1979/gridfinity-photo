@@ -140,6 +140,12 @@ class PairRequest(BaseModel):
     token: str = Field(min_length=16, max_length=128)
 
 
+class MatScaleRequest(BaseModel):
+    """Lunghezza reale del segmento di verifica, misurata col righello dall'utente:
+    è l'unico modo di conoscere la scala di stampa (v. camera_pose.scale_from_ruler)."""
+    measured_mm: float = Field(gt=0, le=300)
+
+
 class FramePatch(BaseModel):
     state: Literal["accepted", "excluded"] | None = None
     mask_edits: list[dict] | None = None
