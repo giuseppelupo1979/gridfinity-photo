@@ -90,7 +90,7 @@ function App(){
  function brushMove(e:React.PointerEvent){const el=maskImg.current;if(!el)return;const r=el.getBoundingClientRect();setCursor({x:e.clientX-r.left,y:e.clientY-r.top});
   if(brush.mode==="off"||!stroke.current.length||!(e.buttons&1))return;const p=brushPoint(e);const last=stroke.current[stroke.current.length-1];if(Math.hypot(p.x-last.x,p.y-last.y)>brush.radius*.6)stroke.current.push(p)}
  return <main>
-  <header><div><b>GF</b><span><strong>Gridfinity Photo</strong><small>Foto A4 → inserto stampabile</small></span></div><div className="meta"><span className="credit"><em>Sviluppato da </em><strong>Giuseppe Lupo</strong></span><i>100% locale</i></div></header>
+  <header><div><b>GF</b><span><strong>Gridfinity Photo</strong><small>Foto A4 → inserto stampabile</small></span></div><div className="meta"><span className="version">v{__APP_VERSION__}</span><span className="credit"><em>Sviluppato da </em><strong>Giuseppe Lupo</strong></span><i>100% locale</i></div></header>
   <section className="workspace">
    <aside>
     <h2>01 · Acquisizione<Info title="Acquisizione" text="Carica una foto JPEG o PNG con l'oggetto appoggiato su un foglio A4 interamente visibile. «Rileva foglio e oggetto» trova il foglio e ritaglia la sagoma; se il foglio non viene trovato, clicca i suoi quattro angoli direttamente sulla foto."/></h2>

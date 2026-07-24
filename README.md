@@ -364,6 +364,12 @@ quindi in che direzione girare attorno all'oggetto, quanto alzare o abbassare il
 telefono e se il giroscopio lo considera abbastanza fermo. Il movimento blocca
 lo scatto automatico, ma negare il permesso non impedisce la scansione.
 
+La guida compare anche **direttamente sopra l'anteprima video**: frecce grandi
+indicano in quale direzione girare e se alzare o abbassare il telefono. Quando
+posa, marker, luce, nitidezza e stabilità sono tutti corretti, l'overlay diventa
+verde, mostra una spunta, vibra brevemente e avvia il conto alla rovescia per lo
+scatto automatico.
+
 La fotocamera live richiede un contesto sicuro (**HTTPS** o `localhost`). Su una
 pagina HTTP aperta dalla rete locale il browser mostra automaticamente la cattura
 foto tradizionale; il resto della pipeline è identico.
@@ -447,6 +453,19 @@ gridfinity.giuseppelupo.net {
 | Node.js | ≥ 20 (solo per la build del frontend) |
 | Librerie Python | vedi `requirements.txt` (FastAPI, OpenCV headless, NumPy, Shapely, trimesh, **manifold3d**, Pillow) |
 | Sistema | macOS o Linux; su Linux servono `libgl1` e `libglib2.0-0` per OpenCV |
+
+---
+
+## Versione
+
+L'applicazione segue il versionamento semantico `MAJOR.MINOR.PATCH`. La versione
+corrente è definita una sola volta nel campo `version` di `frontend/package.json`;
+Vite la inserisce nella build e l'interfaccia la mostra nell'intestazione sia sul
+computer sia sulla pagina iPhone. Incrementare:
+
+- `PATCH` per correzioni compatibili;
+- `MINOR` per nuove funzionalità compatibili;
+- `MAJOR` per modifiche incompatibili del flusso o delle API.
 
 ---
 

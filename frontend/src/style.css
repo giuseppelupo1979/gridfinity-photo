@@ -36,6 +36,7 @@ footer div{flex:none}
 footer div button:not(.primary){white-space:nowrap}
 
 header .meta{display:flex;align-items:center;gap:14px}
+header .version{display:inline-flex;align-items:center;border:1px solid #c7c2b9;background:#f7f5f0;color:#687175;border-radius:99px;padding:5px 8px;font-size:10px;font-weight:700;line-height:1;white-space:nowrap}
 /* display esplicito: header span ha gia display:grid, non dipendere da quella regola */
 header .credit{display:grid;justify-items:end;line-height:1.35;font-size:11px;color:#6e7475;white-space:nowrap}
 header .credit em{font-style:normal}
@@ -130,6 +131,18 @@ header .credit strong{color:#172126;font-weight:700}
 .mlive{position:relative;overflow:hidden;border-radius:12px;background:#10191c;aspect-ratio:4/3}
 .mlive video{width:100%;height:100%;display:block;object-fit:cover}
 .mlive::after{content:"";position:absolute;inset:8%;border:2px dashed #ffffffa8;border-radius:10px;pointer-events:none}
+.maroverlay{position:absolute;z-index:2;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;pointer-events:none;color:#fff;text-align:center;text-shadow:0 2px 8px #000c}
+.maroverlay .mararrow{width:76px;height:76px;display:grid;place-items:center;border:3px solid #ffffffd9;background:#1721269e;border-radius:50%;font-size:49px;font-weight:800;line-height:1;box-shadow:0 8px 26px #0007;animation:arpulse 1.15s ease-in-out infinite}
+.maroverlay strong{max-width:82%;background:#172126c9;border-radius:99px;padding:6px 11px;font-size:12px}
+.maroverlay small{font-size:10px;font-weight:700}
+.maroverlay.ready{background:#1a9a6261}
+.maroverlay.ready .mararrow{border-color:#d9ffeb;background:#218c5eeb;color:#fff;font-size:54px;animation:arready .38s ease-out both}
+.maroverlay.steady .mararrow,.maroverlay.quality .mararrow{animation:none}
+.maroverlay.frame .mararrow{border-radius:14px}
+.maroverlay.up .mararrow,.maroverlay.down .mararrow{animation:arvertical .9s ease-in-out infinite}
+@keyframes arpulse{50%{transform:scale(1.1)}}
+@keyframes arvertical{50%{transform:translateY(-7px)}}
+@keyframes arready{from{transform:scale(.55);opacity:.25}to{transform:scale(1);opacity:1}}
 .mlivestate{position:absolute;z-index:1;left:50%;bottom:10px;transform:translateX(-50%);max-width:90%;background:#172126dd;color:#fff;border-radius:99px;padding:7px 11px;font-size:11px;font-weight:700;white-space:nowrap}
 .mlivestate.ready{background:#2e7d55e8}
 .mchecks{display:grid;grid-template-columns:1fr 1fr;gap:7px}

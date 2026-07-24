@@ -93,6 +93,7 @@ export default function MobileScan() {
   const guideBusy = useRef(false);
   const captureBusy = useRef(false);
   const readyStreak = useRef(0);
+  const wasGuideReady = useRef(false);
   const sensorsRef = useRef<SensorReading>(emptySensors);
   const compassOffset = useRef<number | null>(null);
   const lastMotionUpdate = useRef(0);
@@ -288,6 +289,8 @@ export default function MobileScan() {
       const sensorStable = sensorStatus !== "active" || sensor.stable;
       const ready = result.ready && sensorStable;
       setLiveGuide({...result, ready});
+      if (ready && !wasGuideReady.current && navigator.vibrate) navigator.vibrate(25);
+      wasGuideReady.current = ready;
       setMessage(!sensorStable
         ? "Rallenta il movimento e tieni fermo l’iPhone."
         : result.hint);
@@ -300,6 +303,7 @@ export default function MobileScan() {
     } catch {
       // Un singolo controllo perso non deve interrompere la cattura.
       readyStreak.current = 0; setReadyFrames(0);
+      wasGuideReady.current = false;
     } finally { guideBusy.current = false; }
   }
 
@@ -348,6 +352,32 @@ export default function MobileScan() {
     ? angleDelta(desiredHeading, sensors.heading) : null;
   const elevationDelta = sensorTarget && sensors.elevation !== null
     ? sensorTarget.elevation_deg - sensors.elevation : null;
+  const poseHeadingDelta = sensorTarget && liveGuide?.pose
+    ? angleDelta(sensorTarget.azimuth_deg, liveGuide.pose.azimuth_deg) : headingDelta;
+  const poseElevationDelta = sensorTarget && liveGuide?.pose
+    ? sensorTarget.elevation_deg - liveGuide.pose.elevation_deg : elevationDelta;
+  const markersReady = liveGuide?.checks.markers?.ok ?? false;
+  const overlayMode = liveGuide?.ready
+    ? "ready"
+    : !sensors.stable
+      ? "steady"
+      : !markersReady
+        ? "frame"
+        : poseHeadingDelta !== null && Math.abs(poseHeadingDelta) > 12
+          ? poseHeadingDelta > 0 ? "right" : "left"
+          : poseElevationDelta !== null && Math.abs(poseElevationDelta) > 8
+            ? poseElevationDelta > 0 ? "up" : "down"
+            : "quality";
+  const overlayContent = {
+    ready: {symbol: "✓", label: "Pronto: resta fermo"},
+    steady: {symbol: "◎", label: "Rallenta e tieni fermo"},
+    frame: {symbol: "⌗", label: "Inquadra tutto il tappetino"},
+    right: {symbol: "↻", label: `Gira a destra · ${Math.round(Math.abs(poseHeadingDelta ?? 0))}°`},
+    left: {symbol: "↺", label: `Gira a sinistra · ${Math.round(Math.abs(poseHeadingDelta ?? 0))}°`},
+    up: {symbol: "↑", label: `Alza il telefono · ${Math.round(Math.abs(poseElevationDelta ?? 0))}°`},
+    down: {symbol: "↓", label: `Abbassa il telefono · ${Math.round(Math.abs(poseElevationDelta ?? 0))}°`},
+    quality: {symbol: "◎", label: liveGuide?.hint || "Mantieni l’oggetto nel mirino"},
+  }[overlayMode];
   const directionText = headingDelta === null
     ? "Inquadra il tappetino per calibrare la bussola."
     : Math.abs(headingDelta) <= 12
@@ -365,7 +395,7 @@ export default function MobileScan() {
   return (
     <main className="mscan">
       <header className="mhead">
-        <b>GF</b><span>Scansione 3D<small>Gridfinity Photo</small></span>
+        <b>GF</b><span>Scansione 3D<small>Gridfinity Photo · v{__APP_VERSION__}</small></span>
       </header>
 
       {phase === "connessione" && <div className="mcard"><p>{message}</p></div>}
@@ -427,6 +457,13 @@ export default function MobileScan() {
               {assisted && <>
                 <div className="mlive">
                   <video ref={video} playsInline muted autoPlay/>
+                  <div className={`maroverlay ${overlayMode}`} role="status"
+                       aria-live="polite" aria-label={overlayContent.label}>
+                    <span className="mararrow" aria-hidden="true">{overlayContent.symbol}</span>
+                    <strong>{overlayContent.label}</strong>
+                    {overlayMode === "ready" &&
+                      <small>Scatto automatico {Math.min(3, readyFrames)}/3</small>}
+                  </div>
                   <div className={`mlivestate ${liveGuide?.ready ? "ready" : ""}`}>
                     {liveGuide?.ready
                       ? `Fermo… ${Math.min(3, readyFrames)}/3`
