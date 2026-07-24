@@ -9,7 +9,7 @@ from shapely.geometry import Polygon
 from starlette.concurrency import run_in_threadpool
 from .models import AnalyzeOptions, GenerateRequest, RefineRequest, RecipeImport
 from .image_pipeline import ANALYSES, DetectionError, analyze_bytes, outline_from_mask, preview
-from .geometry import build_mesh, export_3mf, glb_b64
+from .geometry import GridTooSmall, build_mesh, export_3mf, glb_b64
 import cv2
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -84,6 +84,12 @@ async def refine(req: RefineRequest):
 async def generate(req: GenerateRequest):
     try:
         mesh, stats = await run_in_threadpool(build_mesh, req.outline_mm, req.params)
+    except GridTooSmall as exc:
+        response = error(422, "grid_too_small", str(exc),
+                         "Allarga la griglia, riduci il numero di cavità o il gioco per lato.")
+        body = json.loads(response.body)
+        body["minimum_grid"] = [exc.needx, exc.needy]
+        return JSONResponse(status_code=422, content=body)
     except ValueError as exc:
         return error(422, "geometry_invalid", str(exc), "Aumenta la griglia o riduci la tasca.")
     clean_jobs()

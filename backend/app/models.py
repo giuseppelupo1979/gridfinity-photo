@@ -23,6 +23,7 @@ class BinParams(BaseModel):
     clearance_mm: float = Field(0.5, ge=0, le=3)
     top_extra_mm: float = Field(0, ge=0, le=10)
     cavity_count: int = Field(1, ge=1, le=6)
+    cavity_layout: Literal["auto", "row", "column"] = "auto"
     pocket_depth_mm: float | None = Field(None, ge=1, le=130)
     floor_z_mm: float = Field(5.95, ge=5.95)
     rim_chamfer_mm: float = Field(1.2, ge=0, le=4)

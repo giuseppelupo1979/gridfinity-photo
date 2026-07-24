@@ -93,17 +93,31 @@ def normalize_outline(points, clearance):
     c=p.centroid; return affinity.translate(p,-c.x,-c.y)
 
 
-def minimum_grid(poly,count=1,spacing=4):
+class GridTooSmall(ValueError):
+    """Porta la griglia minima come dato, così il client può proporla in un clic."""
+    def __init__(self,needx,needy):
+        self.needx=needx; self.needy=needy
+        super().__init__(f"Griglia troppo piccola: minimo {needx} × {needy}.")
+
+
+def cavity_grid(count,layout="auto"):
+    """Colonne e righe in cui disporre le cavità. Unica fonte per griglia minima e taglio."""
+    if layout=="row": return count,1
+    if layout=="column": return 1,count
+    cols=math.ceil(math.sqrt(count)); return cols,math.ceil(count/cols)
+
+
+def minimum_grid(poly,count=1,spacing=4,layout="auto"):
     minx,miny,maxx,maxy=poly.bounds; w=maxx-minx; d=maxy-miny
-    cols=math.ceil(math.sqrt(count)); rows=math.ceil(count/cols)
+    cols,rows=cavity_grid(count,layout)
     return math.ceil((w*cols+spacing*(cols-1)+4)/(PITCH)), math.ceil((d*rows+spacing*(rows-1)+4)/PITCH)
 
 
 def build_mesh(outline, p):
     pocket=normalize_outline(outline,p.clearance_mm)
-    needx,needy=minimum_grid(pocket,p.cavity_count)
+    needx,needy=minimum_grid(pocket,p.cavity_count,layout=p.cavity_layout)
     if p.grid_x<needx or p.grid_y<needy:
-        raise ValueError(f"Griglia troppo piccola: minimo {needx} × {needy}.")
+        raise GridTooSmall(needx,needy)
     outw=p.grid_x*PITCH-.5; outd=p.grid_y*PITCH-.5; h=p.height_z*7
     floor=max(p.floor_z_mm,h-p.pocket_depth_mm) if p.pocket_depth_mm else p.floor_z_mm
     centers=[((ix-(p.grid_x-1)/2)*PITCH,(iy-(p.grid_y-1)/2)*PITCH) for ix in range(p.grid_x) for iy in range(p.grid_y)]
@@ -114,7 +128,7 @@ def build_mesh(outline, p):
     if p.lite_base:
         inner=Polygon(rrect(outw-3.2,outd-3.2,max(.8,R_OUT-1.6)))
         solid=boolean("difference",[solid,prism(inner,4.75,max(4.76,floor-1.6))])
-    cols=math.ceil(math.sqrt(p.cavity_count)); rows=math.ceil(p.cavity_count/cols)
+    cols,rows=cavity_grid(p.cavity_count,p.cavity_layout)
     bw=pocket.bounds[2]-pocket.bounds[0]; bd=pocket.bounds[3]-pocket.bounds[1]
     placements=[]
     for i in range(p.cavity_count):

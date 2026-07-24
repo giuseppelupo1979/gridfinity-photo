@@ -1,5 +1,5 @@
-import tempfile, trimesh
-from backend.app.geometry import build_mesh, export_3mf
+import tempfile, pytest, trimesh
+from backend.app.geometry import GridTooSmall, build_mesh, export_3mf
 from backend.app.models import BinParams
 
 OUTLINE=[[-40,-20],[40,-20],[40,20],[-40,20]]
@@ -55,6 +55,50 @@ def test_ghost_params_now_alive():
     txt,_=build_mesh(OUTLINE,BinParams(grid_x=3,grid_y=2,height_z=4,magnets=False,embossed_text="AB"))
     assert txt.is_watertight and txt.volume<base.volume
     assert tuple(round(x,2) for x in txt.extents)==tuple(round(x,2) for x in base.extents)
+
+
+def test_two_cavities_are_both_cut():
+    p=BinParams(grid_x=5,grid_y=2,height_z=4,cavity_count=2,magnets=False)
+    m,_=build_mesh(OUTLINE,p)
+    assert m.is_watertight
+    # le due tasche stanno a ±(larghezza+4)/2 dal centro: entrambe devono essere vuote
+    offset=(80+2*p.clearance_mm+4)/2
+    assert not material_at(m,-offset,0,20)
+    assert not material_at(m,offset,0,20)
+    assert material_at(m,0,0,20)          # parete divisoria tra le due
+
+
+def test_cavity_layout_controls_arrangement():
+    outline_w=80+2*BinParams().clearance_mm
+    outline_d=40+2*BinParams().clearance_mm
+    # in fila: affiancate lungo X, il bin deve essere largo abbastanza per due sagome
+    row,_=build_mesh(OUTLINE,BinParams(grid_x=5,grid_y=2,height_z=4,cavity_count=2,cavity_layout="row",magnets=False))
+    off=(outline_w+4)/2
+    assert not material_at(row,-off,0,20) and not material_at(row,off,0,20)
+    assert material_at(row,0,0,20)                       # divisorio verticale al centro
+    # in colonna: impilate lungo Y
+    col,_=build_mesh(OUTLINE,BinParams(grid_x=3,grid_y=3,height_z=4,cavity_count=2,cavity_layout="column",magnets=False))
+    offy=(outline_d+4)/2
+    assert not material_at(col,0,-offy,20) and not material_at(col,0,offy,20)
+    assert material_at(col,0,0,20)                       # divisorio orizzontale al centro
+
+
+def test_cavity_layout_changes_minimum_grid():
+    def need(layout):
+        try:
+            build_mesh(OUTLINE,BinParams(grid_x=1,grid_y=1,height_z=4,cavity_count=2,cavity_layout=layout))
+        except GridTooSmall as e:
+            return (e.needx,e.needy)
+    assert need("row")==(5,2)       # due sagome da 81mm in larghezza
+    assert need("column")==(3,3)    # due sagome da 41mm in profondità
+    assert need("auto")==(5,2)
+
+
+def test_grid_too_small_reports_minimum():
+    with pytest.raises(GridTooSmall) as exc:
+        build_mesh(OUTLINE,BinParams(grid_x=3,grid_y=2,height_z=4,cavity_count=2))
+    assert (exc.value.needx,exc.value.needy)==(5,2)   # dato strutturato per il pulsante "Adatta griglia"
+    assert "5 × 2" in str(exc.value)
 
 
 def test_3mf_roundtrip():

@@ -264,7 +264,25 @@ Regole collegate:
 - Restare su **multipli interi di 7 mm** (cioè valori interi di Altezza Z) mantiene i
   bin affiancati allineati in altezza secondo lo standard Gridfinity.
 - Se la sagoma non entra nella griglia scelta, l'app rifiuta la generazione indicando
-  la **griglia minima** richiesta (es. «minimo 3 × 2»).
+  la **griglia minima** richiesta (es. «minimo 3 × 2»). In quel caso il modello a schermo
+  viene marcato **«non aggiornato»**, i link di download spariscono (per non scaricare un
+  file che non corrisponde ai parametri) e compare un pulsante **«Adatta griglia a N × M»**
+  che applica il minimo necessario in un clic, senza ridurre la griglia già impostata.
+
+### Più cavità e loro disposizione
+
+**Cavità** ricava più copie identiche della stessa sagoma nello stesso bin, separate da
+4 mm di parete. Con più di una cavità compare **Disposizione**:
+
+| Disposizione | Effetto | Esempio con sagoma 70 × 34 mm |
+|---|---|---|
+| Automatica (compatta) | griglia più quadrata possibile | 2 cavità → in fila |
+| In fila ↔ | tutte su una riga, si toccano lungo i lati verticali | serve un bin più largo (4 × 2) |
+| In colonna ↕ | tutte incolonnate, si toccano lungo i lati orizzontali | sta in un bin 3 × 2 |
+
+La disposizione cambia la **griglia minima richiesta**: incolonnare due sagome larghe
+costa in profondità, affiancarle costa in larghezza. Se la griglia non basta, usa il
+pulsante di adattamento descritto sopra.
 
 ### Come scattare una buona foto
 

@@ -20,3 +20,17 @@ span.infopop.up{top:auto;bottom:20px}
 .field>span>span:first-child{display:inline-flex;align-items:center}
 .checks label{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
 .select>span{display:inline-flex;align-items:center}
+
+.viewerwrap{position:relative;height:100%;min-height:430px}
+.viewerwrap .viewer{opacity:1;transition:opacity .2s}
+.viewerwrap:has(.stale) .viewer{opacity:.32}
+.stale{position:absolute;top:14px;left:50%;transform:translateX(-50%);background:#c0392b;color:#fff;font-size:11px;font-weight:700;padding:7px 13px;border-radius:99px;white-space:nowrap;box-shadow:0 6px 18px #0006}
+footer p.err{color:#c0392b;font-weight:600}
+footer div button:not(.primary){border:1px solid #c0392b;background:#fff;color:#c0392b;border-radius:8px;padding:9px 12px;font-size:12px;font-weight:700;cursor:pointer}
+
+/* il footer deve crescere con i messaggi di errore su piu righe, non tagliarli */
+article{grid-template-rows:1fr auto}
+article footer{min-height:72px;gap:14px;flex-wrap:wrap}
+footer p{flex:1;min-width:180px}
+footer div{flex:none}
+footer div button:not(.primary){white-space:nowrap}
