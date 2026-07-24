@@ -8,8 +8,12 @@ import json
 from pathlib import Path
 from fastapi import APIRouter, File, Form, Header, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
-from .camera_pose import PoseError, scale_from_ruler
-from .scan_models import FramePatch, MatScaleRequest, PairRequest, ScanSessionCreate
+from starlette.concurrency import run_in_threadpool
+from .camera_pose import PoseError, load_mat_spec, scale_from_ruler
+from .scan_models import (FramePatch, MatScaleRequest, PairRequest, ScanReconstructOptions,
+                          ScanSessionCreate)
+from .scan_pipeline import analyse_frame, refine_calibration, update_coverage, usable_frames
+from .scan_quality import confidence, height_uncertainty_mm, warnings_for
 from .scan_sessions import ScanError, ScanStore
 
 router = APIRouter(prefix="/api/scan", tags=["scan"])
@@ -112,11 +116,29 @@ async def upload_frame(sid: str, image: UploadFile = File(...), meta: str = Form
                             "Riprova a scattare.")
         data = await image.read()
         frame = store().add_frame(session, frame_id, data)
+        # posa e qualità fuori dall'event loop: sono decine di millisecondi di CPU
+        pose, quality = await run_in_threadpool(
+            _analyse, session, store().frames_dir(session.id) / frame.filename)
+        frame.pose = pose
+        frame.quality = quality
+        frame.state = "accepted" if pose and not quality.reasons else "rejected"
+        session.coverage = update_coverage(session)
         session.state = "capturing"
         store().save(session)
-        return {"frame": frame.model_dump(), "session": store().public(session).model_dump()}
+        return {"frame": frame.model_dump(), "accepted": frame.state == "accepted",
+                "reasons": quality.reasons, "next_hint": session.coverage.next_hint,
+                "session": store().public(session).model_dump()}
     except ScanError as exc:
         return _fail(exc)
+
+
+def _analyse(session, path):
+    import cv2
+    import numpy as np
+    image = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        raise ScanError(415, "invalid_image", "Immagine illeggibile.", "Riprova a scattare.")
+    return analyse_frame(image, session, store().limits)
 
 
 @router.get("/sessions/{sid}/frames")
@@ -154,6 +176,106 @@ async def patch_frame(sid: str, frame_id: str, patch: FramePatch,
                 store().save(session)
                 return frame.model_dump()
         raise ScanError(404, "frame_not_found", "Fotogramma non trovato.", "")
+    except ScanError as exc:
+        return _fail(exc)
+
+
+def _reconstruct(session, options: ScanReconstructOptions):
+    """Girata in threadpool: è la parte pesante di tutta la funzionalità."""
+    from .visual_hull import HullError, reconstruct as run_hull
+    spec = load_mat_spec()
+    refine_calibration(session, store(), spec)      # focale vera dalle viste raccolte
+    frames, rejected = usable_frames(session, store(), spec)
+    if len(frames) < 2:
+        raise ScanError(422, "not_enough_views",
+                        f"Solo {len(frames)} foto utilizzabili: ne servono almeno due.",
+                        session.coverage.next_hint or "Scatta altre foto girando attorno all'oggetto.")
+    scale = session.mat_scale_factor or 1.0
+    try:
+        hull = run_hull(frames, spec, voxel_coarse_mm=options.voxel_coarse_mm,
+                        voxel_fine_mm=options.voxel_fine_mm,
+                        max_outlier_views=1 if len(frames) >= 8 else 0,
+                        max_height_mm=options.max_height_mm,
+                        memory_budget_mb=options.memory_budget_mb)
+    except HullError as exc:
+        raise ScanError(422, exc.code, exc.message, exc.hint) from exc
+
+    elevations = [f["elevation_deg"] for f in frames]
+    poses = [(f["azimuth_deg"], f["elevation_deg"]) for f in frames]
+    from .scan_quality import coverage as coverage_of
+    info = coverage_of(poses)
+    excluded = len(rejected) / max(1, len(rejected) + len(frames))
+    tolerance = height_uncertainty_mm(hull.footprint_mm, min(elevations) if elevations else 0.0)
+    # la scala di stampa moltiplica tutte le misure: va applicata ai millimetri finali
+    footprint = [[round(x * scale, 3), round(y * scale, 3)] for x, y in hull.footprint_mm]
+    return hull, {
+        "status": "done", "phase": "completata", "progress": 1.0,
+        "bbox_mm": [round(v * scale, 2) for v in hull.bbox_mm],
+        "height_mm": round(hull.height_mm * scale, 2),
+        "volume_cm3": round(hull.volume_cm3 * scale ** 3, 2),
+        "surface_area_cm2": round(hull.surface_area_cm2 * scale ** 2, 2),
+        "watertight": hull.watertight, "voxel_size_mm": hull.voxel_mm,
+        "coverage_score": info["coverage_score"],
+        "confidence_score": confidence(info["coverage_score"],
+                                       [f["reprojection_error_px"] for f in frames], excluded),
+        "height_tolerance_mm": tolerance,
+        "footprint_mm": footprint,
+        "warnings": warnings_for(info, min(elevations) if elevations else None,
+                                 tolerance, len(frames)),
+    }
+
+
+@router.post("/sessions/{sid}/reconstruct")
+async def reconstruct_session(sid: str, options: ScanReconstructOptions | None = None,
+                              x_scan_token: str | None = Header(None)):
+    try:
+        session = _auth(sid, x_scan_token)
+        session.state = "reconstructing"
+        session.reconstruction.status = "running"
+        store().save(session)
+        try:
+            hull, summary = await run_in_threadpool(_reconstruct, session,
+                                                    options or ScanReconstructOptions())
+        except ScanError as exc:
+            session.state = "capturing"
+            session.reconstruction.status = "failed"
+            session.reconstruction.error = {"code": exc.code, "message": exc.message,
+                                            "hint": exc.hint}
+            store().save(session)
+            return _fail(exc)
+        for name, data in (("scan.glb", hull.mesh.export(file_type="glb")),
+                           ("scan.stl", hull.mesh.export(file_type="stl"))):
+            (store()._dir(sid) / name).write_bytes(data)
+        session.reconstruction = session.reconstruction.model_copy(update=summary)
+        session.reconstruction.error = None
+        session.state = "ready"
+        session.coverage = update_coverage(session)
+        store().save(session)
+        return store().public(session).model_dump()
+    except ScanError as exc:
+        return _fail(exc)
+
+
+@router.get("/sessions/{sid}/reconstruction")
+async def get_reconstruction(sid: str, x_scan_token: str | None = Header(None)):
+    try:
+        return _auth(sid, x_scan_token).reconstruction.model_dump()
+    except ScanError as exc:
+        return _fail(exc)
+
+
+@router.get("/sessions/{sid}/scan.{extension}")
+async def download_scan(sid: str, extension: str, x_scan_token: str | None = Header(None)):
+    try:
+        _auth(sid, x_scan_token)
+        if extension not in ("glb", "stl"):
+            raise ScanError(404, "not_found", "Formato non disponibile.", "Usa glb o stl.")
+        path = store()._dir(sid) / f"scan.{extension}"
+        if not path.exists():
+            raise ScanError(404, "not_found", "Scansione non ancora ricostruita.",
+                            "Avvia prima la ricostruzione.")
+        return FileResponse(path, media_type="model/gltf-binary" if extension == "glb"
+                            else "model/stl", filename=f"scansione.{extension}")
     except ScanError as exc:
         return _fail(exc)
 

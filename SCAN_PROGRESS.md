@@ -203,6 +203,52 @@ bordo segnalate in rosso, correzioni manuali col pennello.
 
 Test: 73 verdi in totale.
 
+## M4 — Quality gate, copertura, ricostruzione via API ✅
+
+File nuovi: `backend/app/scan_pipeline.py` (colla fra posa, qualità, copertura e
+hull), `tests/test_scan_end_to_end.py` (8 test che attraversano tutta l'API con
+foto sintetiche realistiche). Endpoint aggiunti: `reconstruct`,
+`reconstruction`, `scan.glb`, `scan.stl`.
+
+**Il backend è ora completo e funzionante da capo a fondo**: crea sessione →
+carica foto → posa e controllo qualità con motivo del rifiuto → copertura e
+suggerimento della prossima inquadratura → ricostruzione → mesh scaricabile →
+impronta che genera un bin Gridfinity chiuso (test dedicato).
+
+### Tre difetti trovati collegando i pezzi
+
+1. **Ogni foto veniva scartata come "bruciata dalla luce".** Il controllo
+   contava i pixel chiari, ma un A4 bianco occupa legittimamente un terzo
+   dell'inquadratura. Soglia portata al 45%; e la carta della scena di test,
+   che era bianco puro 255, è ora 246 come la carta vera.
+
+2. **Ogni posa veniva rifiutata come imprecisa.** Durante la cattura gli
+   intrinseci sono una stima da campo visivo tipico, che su una fotocamera
+   qualunque sbaglia abbastanza da produrre 8 px di errore: preteso subito il
+   limite stretto di 2 px, non passava niente. Ora durante la cattura la soglia
+   è larga (le pose servono solo a guidare la copertura) e alla ricostruzione
+   `refine_calibration()` calibra sull'insieme delle viste raccolte e
+   **ricalcola tutte le pose** con la soglia stretta.
+
+3. **Alone di incertezza troppo spesso.** L'anello attorno all'oggetto che non
+   autorizza lo scavo era di ~7 px: gonfiava il volume del 20% (96 mm invece di
+   80). Ridotto a 1 px. Misurato che segmentazione e incertezza insieme costano
+   solo 2 mm: l'eccesso residuo viene dalla calibrazione stimata.
+
+### Limiti misurati, dichiarati e non nascosti
+
+- **Eccesso dell'ingombro ~15%** sul box di prova attraverso l'API completa
+  (93 × 50 × 34 contro 80 × 40 × 30), contro l'8% con pose esatte. La differenza
+  è l'errore residuo della calibrazione da sole viste planari. Sempre in eccesso,
+  mai in difetto: per una tasca è la direzione sicura.
+- **Oggetto quasi bianco su carta bianca**: alla soglia predefinita non si isola,
+  e l'app lo **dichiara** invece di inventare una maschera. Si recupera
+  abbassando la soglia e disattivando il rifiuto ombre, che ha un punto cieco
+  noto: un oggetto chiaro e poco colorato è più scuro della carta con tinta
+  neutra, esattamente come un'ombra.
+
+Test: 82 verdi in totale.
+
 ## Prossimo passo — M3
 
 QR di pairing già servito da `/api/scan/qr/{id}.svg`. Manca la pagina mobile

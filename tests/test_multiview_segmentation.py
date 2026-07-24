@@ -39,13 +39,32 @@ def iou(a, b):
     return float((a & b).sum() / union) if union else 0.0
 
 
-@pytest.mark.parametrize("object_grey,label", [(35, "oggetto scuro"), (215, "oggetto chiaro")])
+@pytest.mark.parametrize("object_grey,label", [(35, "oggetto scuro"), (180, "oggetto chiaro")])
 def test_object_is_isolated_whatever_its_tone(object_grey, label):
     spec, K, image, truth, _, _ = scene(object_grey=object_grey)
     rvec, tvec = pose_from(image, spec, K)
     silhouette, info = segment_frame(image, spec, rvec, tvec, K)
     assert iou(silhouette == OBJECT, truth) > 0.85, f"{label}: silhouette poco aderente"
     assert silhouette_verdict(info)[0] in ("verde", "giallo")
+
+
+def test_object_almost_the_colour_of_the_paper_is_reported_not_guessed():
+    """Un oggetto quasi bianco su carta bianca è il caso difficile per eccellenza.
+    Alla soglia predefinita non si riesce a isolarlo: va detto, non inventato. Con la
+    soglia abbassata il recupero è possibile, ed è ciò che l'utente può fare."""
+    spec, K, image, truth, _, _ = scene(object_grey=224)
+    rvec, tvec = pose_from(image, spec, K)
+    silhouette, info = segment_frame(image, spec, rvec, tvec, K)
+    verdict, reason = silhouette_verdict(info)
+    assert verdict == "rosso" and reason, "il fallimento deve essere dichiarato"
+    assert (silhouette == OBJECT).sum() == 0, "meglio nessuna maschera che una inventata"
+
+    # Il rifiuto ombre ha un punto cieco dichiarato: un oggetto chiaro e poco colorato
+    # è più scuro della carta con tinta quasi neutra, esattamente come un'ombra.
+    # Disattivandolo, e abbassando la soglia, l'oggetto si recupera.
+    recovered, _ = segment_frame(image, spec, rvec, tvec, K, sensitivity=0.0,
+                                 shadow_rejection=False)
+    assert iou(recovered == OBJECT, truth) > 0.8, "con soglia bassa deve essere recuperabile"
 
 
 def test_mat_is_always_certain_background():

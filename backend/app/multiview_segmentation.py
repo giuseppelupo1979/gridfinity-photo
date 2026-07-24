@@ -155,9 +155,10 @@ def segment_frame(image, spec, rvec, tvec, K, dist=None, sensitivity=0.5,
     silhouette[mat > 0] = BACKGROUND          # il tappetino è sempre fondo certo
     if room_is_certain:
         silhouette[outside] = BACKGROUND
-    # un anello attorno all'oggetto resta incerto: il bordo esatto non lo si conosce
-    # al pixel, e scavarlo troppo vicino eroderebbe la forma
-    halo = cv2.dilate(obj, kernel, iterations=2) & ~obj
+    # Un anello sottile attorno all'oggetto resta incerto: il bordo non si conosce
+    # al pixel. Sottile per forza: ogni pixel di alone non scavato gonfia il volume,
+    # e con un anello spesso il box di prova usciva 96 mm invece di 80.
+    halo = cv2.dilate(obj, np.ones((3, 3), np.uint8), iterations=1) & ~obj
     silhouette[halo > 0] = UNCERTAIN
     silhouette[markers > 0] = UNCERTAIN       # sui marker non si giudica
     silhouette[obj > 0] = OBJECT

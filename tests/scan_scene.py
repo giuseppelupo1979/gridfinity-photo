@@ -51,7 +51,7 @@ def mat_texture(spec, px_per_mm=MAT_PX_PER_MM):
     """Il tappetino come immagine: bianco con i marker neri alle coordinate del JSON."""
     w_mm, h_mm = spec["page_mm"]
     w, h = int(w_mm * px_per_mm), int(h_mm * px_per_mm)
-    img = np.full((h, w), 255, np.uint8)
+    img = np.full((h, w), 246, np.uint8)   # carta reale, non bianco puro a 255
     dictionary = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, spec["dictionary"]))
     for m in spec["markers"]:
         size_px = int(round(m["size_mm"] * px_per_mm))
