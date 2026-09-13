@@ -25,7 +25,7 @@ magneti, viti, scassi per le dita e bordo di impilamento, anteprima 3D nel brows
 esportazione e, nella versione successiva, una scansione tridimensionale vera fatta
 girando attorno all'oggetto con l'iPhone.
 
-![Schermata iniziale di Gridfinity Photo](img/01-home.png)
+![Schermata iniziale di Gridfinity Photo](img/01-home.jpeg)
 *L'applicazione all'avvio: a sinistra i parametri del contenitore, al centro il punto in
 cui si trascina la foto.*
 
@@ -55,93 +55,132 @@ con precisione che cosa non funzionava.
 
 Quasi tutti i difetti seri di questo progetto li ho trovati usandolo, non leggendolo.
 
-## Come è fatto, in breve
+## Come funziona, in parole semplici
 
-Il backend è FastAPI con Pydantic, la visione è OpenCV, la geometria è trimesh con il
-motore booleano Manifold, l'interfaccia è React con Three.js per l'anteprima. Nessuna
-API esterna, nessuna CDN, nessuna telemetria: le immagini non lasciano la macchina su
-cui gira il server, che sia il mio portatile o il mio VPS.
+L'idea di fondo sta tutta nel foglio A4. Un A4 misura sempre 210 per 297 millimetri,
+quindi se compare per intero in una fotografia diventa un righello: una volta che il
+software sa dove sono i suoi quattro angoli, sa anche quanto vale in millimetri
+qualunque distanza nell'immagine.
 
-Il percorso della foto singola è lineare: si trova il foglio A4 nell'immagine, si
-raddrizza la prospettiva con un'omografia che porta il foglio a una scala fissa di un
-decimo di millimetro per pixel, si isola l'oggetto per distanza di colore nello spazio
-LAB rispetto al bianco della carta, si rifinisce con GrabCut, si estrae il contorno e
-lo si trasforma nella tasca del contenitore. Con una buona foto l'ingombro esce entro
-mezzo millimetro o poco più.
+Il resto viene da sé. Il programma individua il foglio, raddrizza la prospettiva come
+se la foto fosse stata scattata perfettamente dall'alto, separa l'oggetto dalla carta
+sfruttando la differenza di colore e ne ricava il contorno. Quel contorno diventa la
+tasca del contenitore, che viene costruita rispettando le misure standard di Gridfinity
+ed esportata nei formati che ogni stampante 3D accetta. Con una buona foto lo scarto sta
+entro il mezzo millimetro.
 
-![Analisi della foto e modello generato](img/03-modello.png)
+![Analisi della foto e modello generato](img/03-modello.jpeg)
 *Analisi di una foto di prova e modello generato: a sinistra la sagoma rilevata sul
 foglio con il contorno estratto, a destra l'anteprima 3D del contenitore pronto da
-esportare in STL e 3MF.*
+esportare.*
 
-La scansione 3D è un'altra storia. Si stampa un foglio A4 con otto marker ArUco, si
-appoggia l'oggetto al centro e si gira attorno scattando: per ogni fotogramma il
-software calcola dove si trovava la fotocamera, ritaglia la silhouette dell'oggetto e
-la usa per scavare un volume voxelizzato, prima a due millimetri e poi a uno. Da quel
-volume nasce una mesh, e dalla mesh l'impronta che alimenta il generatore del
-contenitore. È fotogrammetria, ma nella variante povera e robusta che si chiama visual
-hull, scelta perché ha una proprietà utilissima: sbaglia sempre in eccesso. Per una
-tasca in cui l'oggetto deve entrare, un ingombro leggermente abbondante si stampa, uno
-stretto no.
+Sotto il cofano ci sono strumenti liberi e piuttosto comuni: Python con FastAPI per il
+server, OpenCV per la parte di visione, trimesh per la geometria tridimensionale, React
+per l'interfaccia. Nessun servizio esterno e nessuna telemetria: le immagini restano
+sulla macchina su cui gira il programma, che sia il mio portatile o il mio server.
 
-![Guida alla cattura sul telefono](img/08-telefono.png)
+La scansione tridimensionale funziona con lo stesso principio, portato più in là. Si
+stampa un foglio A4 su cui sono disegnati otto quadrati in bianco e nero, i marker, che
+il software riconosce uno per uno. Si appoggia l'oggetto al centro e ci si gira attorno
+con il telefono. Guardando la deformazione dei marker in ogni fotografia, il programma
+capisce da dove è stato scattato quello scatto, e usa le sagome dell'oggetto viste dai
+vari lati come uno scultore userebbe delle mascherine: parte da un blocco e toglie tutto
+ciò che, in almeno una fotografia, cade fuori dalla sagoma. Quel che resta è l'ingombro
+dell'oggetto.
+
+È un metodo volutamente povero e robusto, con una qualità che qui vale più della
+precisione assoluta: sbaglia sempre per eccesso, mai per difetto. Per una tasca in cui
+l'oggetto deve entrare, un ingombro appena abbondante si stampa e funziona, uno stretto
+no.
+
+![Pannello di scansione dopo la ricostruzione](img/06-scansione.jpeg)
+*Il pannello sul computer a ricostruzione conclusa, qui con le immagini sintetiche usate
+dalla suite di test: venti viste accettate, misure, incertezza dichiarata sull'altezza e
+avviso sui limiti del risultato. Il QR è volutamente sfocato perché contiene la chiave
+della sessione.*
+
+## L'iPhone come strumento di misura
+
+La parte che mi diverte di più è questa: per usare la scansione non si installa niente.
+L'applicazione è un unico sito, e la stessa pagina che sul computer mostra il pannello
+dei parametri, sul telefono si riorganizza e diventa uno strumento di ripresa. Sul
+computer compare un codice QR, lo si inquadra con la fotocamera e il telefono entra
+nella stessa sessione di lavoro. Da lì in poi il telefono fa la parte dello strumento e
+il computer quella del laboratorio: le immagini partono da uno e vengono elaborate
+dall'altro, che sta sulla stessa rete di casa.
+
+Il telefono non serve solo come fotocamera. Mentre si cammina attorno all'oggetto
+l'applicazione legge i sensori che ogni smartphone ha già, e li usa per capire se lo
+scatto ha senso prima ancora di prenderlo.
+
+La **bussola** dice da che lato ti trovi, e serve a coprire tutto il giro invece di
+accumulare dieci fotografie quasi identiche. L'**accelerometro** misura l'inclinazione,
+cioè quanto sei in alto rispetto al piano: è l'informazione che fa scattare l'avviso
+«manca una vista bassa», perché senza le riprese quasi a filo del tavolo l'altezza
+dell'oggetto non si riesce a misurare. Il **giroscopio** rileva quanto stai muovendo il
+telefono, e mette in pausa la cattura quando il movimento è tale da produrre foto
+mosse. La **fotocamera** lavora in continuo: non serve premere un pulsante, si cammina
+lentamente e l'applicazione sceglie da sola gli istanti buoni, scartando il resto.
+
+Al primo utilizzo iOS chiede il permesso di accedere a fotocamera e sensori di
+movimento, esattamente come farebbe un'app scaricata dallo store, e senza quel consenso
+la parte assistita resta spenta ma si può continuare scattando a mano.
+
+Un'altra cosa che il telefono fa da solo è ridurre le fotografie prima di spedirle. Un
+iPhone recente produce immagini da quarantotto megapixel, troppo pesanti da mandare una
+dopo l'altra su una rete domestica; vengono rimpicciolite direttamente sul telefono,
+conservando però il dato della lunghezza focale, che serve ai calcoli e che il
+ridimensionamento cancellerebbe.
+
+![Guida alla cattura sul telefono](img/08-telefono.jpeg)
 *La pagina che si apre sul telefono inquadrando il QR: istruzioni di ripresa e anello di
-copertura, che segnala quali settori mancano ancora e avvisa quando manca una vista
-bassa.*
+copertura, che mostra quali lati mancano ancora e avvisa quando manca una vista bassa.*
 
-![Pannello di scansione dopo la ricostruzione](img/06-scansione.png)
-*Il pannello sul computer a ricostruzione conclusa, qui con i fotogrammi sintetici usati
-dalla suite di test: venti viste accettate, ingombro, incertezza dichiarata
-sull'altezza, indice di affidabilità e l'avviso che la ricostruzione è l'ingombro
-esterno. Il QR è volutamente sfocato perché contiene il token della sessione.*
+Una precisazione che mi è stata chiesta più volte: **il LiDAR dell'iPhone non viene
+usato**. Sarebbe la strada ovvia, ma funziona solo sui modelli Pro e resta chiusa dentro
+le app native, mentre da una pagina web non è raggiungibile. Tutto qui nasce da
+fotografie ordinarie e da sensori che hanno anche i telefoni di sei anni fa, il che
+significa che il metodo funziona su qualunque smartphone, iPhone o Android che sia.
 
 ## Gli errori, che sono la parte interessante
 
-Un racconto in cui tutto funziona al primo colpo è un racconto inventato. Qui gli
-errori sono stati parecchi e vale la pena distinguerli per tipo, perché dicono cose
-diverse.
+Un racconto in cui tutto funziona al primo colpo è un racconto inventato. Qui gli errori
+sono stati parecchi, e conviene distinguerli in tre famiglie, perché raccontano cose
+molto diverse.
 
-Ci sono stati errori che l'AI ha trovato da sola, scrivendo test prima del codice.
-Il più istruttivo riguarda il calcolo della posizione della fotocamera: la funzione
-usata inizialmente, `solvePnPRansac`, su un bersaglio piano è la scelta sbagliata,
-perché campiona quaterne di punti complanari che sono configurazioni degeneri. Con dati
-perfetti produceva errori di riproiezione fino a centosettantamila pixel, un numero
-talmente assurdo da essere diagnostico. Sostituita con il solver dedicato ai piani,
-l'errore tipico è sceso a mezzo pixel. Nello stesso modo sono emersi un layout del
-tappetino in cui i marker si sovrapponevano di un quarto di millimetro, quindi nessuno
-veniva rilevato, una calibrazione che sbagliava la focale del sei per cento perché su
-un bersaglio piano focale e centro ottico sono correlati, e un'impronta ruotata di
-novanta gradi perché OpenCV restituisce i contorni come colonna e riga, non come riga
-e colonna.
+I primi li ha trovati l'AI da sola, perché prima di scrivere una funzione scriveva il
+test che doveva superarla. Il caso più bello riguarda il foglio con i marker: nel primo
+disegno erano leggermente troppo vicini fra loro, e siccome il riconoscimento pretende
+un margine bianco attorno a ogni quadrato, non ne veniva riconosciuto nemmeno uno. Un
+altro riguardava il calcolo della posizione della fotocamera, affidato a un metodo che
+su un bersaglio piatto come un foglio semplicemente non regge, e che infatti restituiva
+risultati grotteschi anche con dati perfetti. Un terzo faceva uscire la sagoma ruotata
+di novanta gradi, per una banale inversione fra righe e colonne. Sono errori che con
+qualche foto vera si sarebbero notati tardi e attribuiti chissà a cosa.
 
-Poi ci sono stati due casi in cui la mia specifica era semplicemente sbagliata, e a
-dimostrarlo sono stati i numeri. Avevo chiesto di accettare un voxel come pieno con un
-consenso del novanta per cento delle viste, tollerando qualche outlier: sembra
-ragionevole e invece rompe il metodo, perché le viste che riescono a scavare un punto
-sono pochissime e una soglia percentuale le mette sistematicamente in minoranza. Un
-oggetto da ottanta millimetri usciva novanta. Avevo anche scritto che bastava scattare
-tra i trenta e i quarantacinque gradi di elevazione: misurando, un oggetto alto trenta
-millimetri usciva trentotto se si restava a trenta gradi, e trenta esatti solo
-scendendo a otto. Il motivo è puramente geometrico, e da lì è nata una funzione che
-dichiara all'utente l'incertezza sull'altezza invece di spacciare per esatta una misura
-che non lo è.
+La seconda famiglia sono gli errori miei, cioè della specifica che avevo scritto io, e
+qui la cosa interessante è che a smentirmi sono stati i numeri. Avevo chiesto di
+considerare pieno un punto dello spazio quando almeno il novanta per cento delle
+fotografie era d'accordo: sembra prudente, e invece impedisce al metodo di scavare, così
+un oggetto da ottanta millimetri ne misurava novanta. Avevo anche scritto che bastava
+fotografare da un'angolazione di trenta o quarantacinque gradi: misurando, un oggetto
+alto trenta millimetri ne risultava trentotto, e tornava esatto solo scendendo quasi a
+filo del tavolo. Da quella misura è nata una delle scelte di cui vado più contento:
+l'applicazione dichiara quanto potrebbe sbagliare sull'altezza, invece di far passare
+per esatto un numero che non lo è.
 
-Poi ci sono gli errori che ho trovato io usando l'app, e sono quelli che nessun test
-sintetico avrebbe mai prodotto. La prima foto scattata col telefono restituiva errore
-cinquecento, perché un valore numerico arrivava in un formato che il server non sapeva
-serializzare. Il tappetino stampato aveva il righello sovrapposto a un marker, perché
-nel formato SVG l'asse verticale cresce verso il basso e l'avviso che doveva stare in
-alto finiva in fondo. Il QR code per collegare il telefono puntava a `localhost`, che
-dal telefono significa collegarsi a sé stesso. Risolto quello, Safari diceva comunque
-che non riusciva a connettersi, perché il server ascoltava solo sull'interfaccia
-locale. La pagina sull'iPhone era minuscola, perché mancava una riga di dichiarazione
-del viewport. Una foto da quarantotto megapixel veniva rifiutata perché troppo grande.
-Gli scassi per le dita venivano ricavati sul perimetro del modulo invece che su ogni
-singola cavità, ed erano larghi il doppio del dovuto per via delle calotte che la
-libreria aggiunge alle estremità di un cilindro. L'opzione «leviga contorno» sembrava
-non fare nulla, e in effetti dal punto di vista dell'utente non faceva nulla: l'effetto
-c'era, ma l'anteprima mostrava il bordo della maschera invece del contorno vero, quindi
-l'immagine restava identica.
+La terza famiglia è la più istruttiva, e sono gli errori che ho trovato io usando
+l'applicazione, quelli che nessun test avrebbe mai prodotto. La prima fotografia
+scattata col telefono ha risposto con un errore del server. Il foglio stampato aveva il
+righello che passava sopra un marker e due scritte sovrapposte. Il codice QR portava il
+telefono a un indirizzo che valeva solo per il computer, e quando è stato corretto il
+telefono comunque non si collegava. La pagina sull'iPhone appariva minuscola, perché
+mancava una singola riga che dice al browser di adattarsi allo schermo. Una fotografia
+da quarantotto megapixel veniva rifiutata perché troppo grande. Gli incavi per le dita
+finivano sul bordo esterno del contenitore invece che su ogni singola tasca, ed erano
+larghi il doppio del necessario. E l'opzione che ammorbidisce il contorno sembrava non
+fare niente: in realtà funzionava, ma l'anteprima mostrava un disegno che non la teneva
+in conto, quindi per chi guardava lo schermo era come se il comando fosse rotto.
 
 ## L'errore che ha corretto anche il modello
 
@@ -174,7 +213,7 @@ Non esiste algoritmo che lo scopra: serve un riferimento fisico, cioè un righel
 persona. C'è un test che documenta questo limite, e se un giorno fallisse vorrebbe dire
 che abbiamo trovato un segnale sfruttabile.
 
-![Verifica della scala di stampa sul telefono](img/07-telefono.png)
+![Verifica della scala di stampa sul telefono](img/07-telefono.jpeg)
 *Il passaggio che nessun algoritmo può sostituire: il telefono chiede di misurare col
 righello il segmento stampato sul tappetino, e spiega perché.*
 
@@ -222,8 +261,8 @@ contento di mostrarlo a chi è curioso.
 | Ordine | File | Dove |
 |---|---|---|
 | copertina | `copertina.png` | copertina dell'articolo |
-| 1 | `img/01-home.png` | dopo l'introduzione |
-| 2 | `img/03-modello.png` | dopo il paragrafo sulla pipeline della foto singola |
-| 3 | `img/08-telefono.png` | nel paragrafo sulla scansione 3D |
-| 4 | `img/06-scansione.png` | subito dopo, a chiusura del paragrafo |
-| 5 | `img/07-telefono.png` | nel paragrafo su ciò che è rimasto umano |
+| 1 | `img/01-home.jpeg` | dopo l'introduzione |
+| 2 | `img/03-modello.jpeg` | nel paragrafo su come funziona |
+| 3 | `img/06-scansione.jpeg` | a chiusura del paragrafo sulla scansione |
+| 4 | `img/08-telefono.jpeg` | nella sezione sull'iPhone come strumento |
+| 5 | `img/07-telefono.jpeg` | nel paragrafo su ciò che è rimasto umano |
