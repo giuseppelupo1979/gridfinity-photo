@@ -25,6 +25,10 @@ magneti, viti, scassi per le dita e bordo di impilamento, anteprima 3D nel brows
 esportazione e, nella versione successiva, una scansione tridimensionale vera fatta
 girando attorno all'oggetto con l'iPhone.
 
+![Schermata iniziale di Gridfinity Photo](img/01-home.png)
+*L'applicazione all'avvio: a sinistra i parametri del contenitore, al centro il punto in
+cui si trascina la foto.*
+
 ## Chi ha fatto cosa, detto chiaramente
 
 Questa parte la metto prima del resto perché è la più facile da raccontare male.
@@ -65,6 +69,11 @@ LAB rispetto al bianco della carta, si rifinisce con GrabCut, si estrae il conto
 lo si trasforma nella tasca del contenitore. Con una buona foto l'ingombro esce entro
 mezzo millimetro o poco più.
 
+![Analisi della foto e modello generato](img/03-modello.png)
+*Analisi di una foto di prova e modello generato: a sinistra la sagoma rilevata sul
+foglio con il contorno estratto, a destra l'anteprima 3D del contenitore pronto da
+esportare in STL e 3MF.*
+
 La scansione 3D è un'altra storia. Si stampa un foglio A4 con otto marker ArUco, si
 appoggia l'oggetto al centro e si gira attorno scattando: per ogni fotogramma il
 software calcola dove si trovava la fotocamera, ritaglia la silhouette dell'oggetto e
@@ -74,6 +83,17 @@ contenitore. È fotogrammetria, ma nella variante povera e robusta che si chiama
 hull, scelta perché ha una proprietà utilissima: sbaglia sempre in eccesso. Per una
 tasca in cui l'oggetto deve entrare, un ingombro leggermente abbondante si stampa, uno
 stretto no.
+
+![Guida alla cattura sul telefono](img/08-telefono.png)
+*La pagina che si apre sul telefono inquadrando il QR: istruzioni di ripresa e anello di
+copertura, che segnala quali settori mancano ancora e avvisa quando manca una vista
+bassa.*
+
+![Pannello di scansione dopo la ricostruzione](img/06-scansione.png)
+*Il pannello sul computer a ricostruzione conclusa, qui con i fotogrammi sintetici usati
+dalla suite di test: venti viste accettate, ingombro, incertezza dichiarata
+sull'altezza, indice di affidabilità e l'avviso che la ricostruzione è l'ingombro
+esterno. Il QR è volutamente sfocato perché contiene il token della sessione.*
 
 ## Gli errori, che sono la parte interessante
 
@@ -154,6 +174,10 @@ Non esiste algoritmo che lo scopra: serve un riferimento fisico, cioè un righel
 persona. C'è un test che documenta questo limite, e se un giorno fallisse vorrebbe dire
 che abbiamo trovato un segnale sfruttabile.
 
+![Verifica della scala di stampa sul telefono](img/07-telefono.png)
+*Il passaggio che nessun algoritmo può sostituire: il telefono chiede di misurare col
+righello il segmento stampato sul tappetino, e spiega perché.*
+
 Umana è stata anche ogni decisione di compromesso: quanto gioco lasciare, quanto
 abbondare sull'ingombro, quali funzioni rendere opzionali, quando fermarsi. E umana è
 la prova finale, che non è un test verde ma un pezzo di plastica che entra nel cassetto.
@@ -189,3 +213,17 @@ vuole provarla davvero, scrivetemi e vi do accesso.
 Il repository è privato, ma il diario di sviluppo con tutte le misure, i limiti trovati
 e le decisioni prese è una delle cose di cui vado più fiero di questo lavoro, e sono
 contento di mostrarlo a chi è curioso.
+
+
+---
+
+## Immagini da caricare nell'articolo
+
+| Ordine | File | Dove |
+|---|---|---|
+| copertina | `copertina.png` | copertina dell'articolo |
+| 1 | `img/01-home.png` | dopo l'introduzione |
+| 2 | `img/03-modello.png` | dopo il paragrafo sulla pipeline della foto singola |
+| 3 | `img/08-telefono.png` | nel paragrafo sulla scansione 3D |
+| 4 | `img/06-scansione.png` | subito dopo, a chiusura del paragrafo |
+| 5 | `img/07-telefono.png` | nel paragrafo su ciò che è rimasto umano |
