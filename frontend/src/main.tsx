@@ -93,7 +93,9 @@ function App(){
     distance_mm:Math.max(100,a.distance_mm||600),object_height_mm:Math.max(0,a.object_height_mm||0),
     focal_35mm:shot.focal35,parallax_enabled:true,simplify_mm:.3,mask_edits:edits.current}));
    setBusy("Caricamento e analisi…");
-   const r=await fetch("/api/analyze",{method:"POST",body:fd,signal:controller.signal});
+   const slowHint=window.setTimeout(()=>setBusy(b=>b?"Sta impiegando più del solito… se compare una finestra di accesso, inserisci utente e password.":b),12_000);
+   let r:Response;
+   try{r=await fetch("/api/analyze",{method:"POST",body:fd,signal:controller.signal})}finally{window.clearTimeout(slowHint)}
    const contentType=r.headers.get("content-type")||"";
    const j=contentType.includes("application/json")?await r.json():null;
    if(!r.ok){
@@ -229,6 +231,11 @@ function App(){
  function redoCorners(){setAnalysis(undefined);setGlb(undefined);setJob("");setStale(false);setCorners([]);edits.current=[];lastCorners.current=undefined;
   setMessage("Clicca i quattro angoli del foglio sulla foto, in qualsiasi ordine.")}
  useEffect(()=>{if(file&&!analysis)analyze()},[file]);
+ // Sul server la pagina è pubblica ma le richieste dell'app sono protette da Basic Auth:
+ // senza credenziali il browser non le aveva ancora e la prima chiamata restava appesa
+ // sul login (visto su un utente reale: «Caricamento e analisi…» per sempre). Una
+ // richiesta protetta all'avvio fa comparire subito la finestra di accesso.
+ useEffect(()=>{fetch("/api/health").then(r=>{if(r.status===401)setMessage("Accesso richiesto: ricarica la pagina e inserisci utente e password.")}).catch(()=>{})},[]);
  function choose(f:File){if(source)URL.revokeObjectURL(source);setFile(f);setSource(URL.createObjectURL(f));setAnalysis(undefined);setGlb(undefined);setJob("");setStale(false);setFix(null);lastCorners.current=undefined;edits.current=[];setCorners([]);applied.current=acqRef.current;setProfile(null);setZones([]);setParams(p=>({...p,raised_floor_mm:0}));setMessage("Foto pronta. Avvia il rilevamento.")}
  function clickCorner(e:React.MouseEvent){if(!img.current||!file||analysis)return;const r=img.current.getBoundingClientRect();const x=(e.clientX-r.left)*img.current.naturalWidth/r.width,y=(e.clientY-r.top)*img.current.naturalHeight/r.height;const next=[...corners,[x,y]];setCorners(next);if(next.length===4)analyze(next)}
  function brushPoint(e:React.PointerEvent){const el=maskImg.current!;const r=el.getBoundingClientRect();const portrait=el.naturalHeight>=el.naturalWidth;return {x:(e.clientX-r.left)/r.width*(portrait?210:297),y:(e.clientY-r.top)/r.height*(portrait?297:210)}}

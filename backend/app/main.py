@@ -40,7 +40,7 @@ async def lifespan(_app):
         task.cancel()
 
 
-app = FastAPI(title="Gridfinity Photo Generator", version="1.5.0", lifespan=lifespan)
+app = FastAPI(title="Gridfinity Photo Generator", version="1.5.1", lifespan=lifespan)
 
 
 @app.middleware("http")
