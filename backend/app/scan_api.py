@@ -6,14 +6,14 @@ server) e poi nell'header X-Scan-Token.
 """
 import copy, json, math
 from pathlib import Path
-from fastapi import APIRouter, File, Form, Header, Request, UploadFile
+from fastapi import APIRouter, File, Form, Header, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 from .camera_pose import PoseError, load_mat_spec, scale_from_ruler
 from .scan_models import (FramePatch, MatScaleRequest, PairRequest, ScanReconstructOptions,
                           ScanSessionCreate)
-from .scan_pipeline import (analyse_frame, refine_calibration, reprojection_limit,
-                            update_coverage, usable_frames)
+from .scan_pipeline import (ENOUGH_HIGH_REASON, analyse_frame, refine_calibration,
+                            reprojection_limit, update_coverage, usable_frames)
 from .scan_quality import confidence, height_uncertainty_mm, warnings_for
 from .scan_sessions import ScanError, ScanStore
 
@@ -21,6 +21,8 @@ router = APIRouter(prefix="/api/scan", tags=["scan"])
 STORE: ScanStore | None = None      # inizializzato da main.py
 
 DUPLICATE_VIEW_REASON = "vista già acquisita: spostati di più"
+# motivi che non scartano lo scatto ma dicono che non serve: la guida non scatta da sola
+SOFT_REASONS = (DUPLICATE_VIEW_REASON, ENOUGH_HIGH_REASON)
 
 
 def allowed_outlier_views(consensus: float, frame_count: int) -> int:
@@ -212,6 +214,10 @@ async def upload_frame(sid: str, image: UploadFile = File(...), meta: str = Form
         if not frame_id:
             raise ScanError(422, "invalid_metadata", "Manca l'identificativo dello scatto.",
                             "Riprova a scattare.")
+        limit = store().limits.max_file_bytes
+        if image.size and image.size > limit:          # prima di caricarlo tutto in RAM
+            raise ScanError(413, "frame_too_large", "Immagine troppo grande.",
+                            f"Il limite è {limit // 1024 // 1024} MB per scatto.")
         data = await image.read()
         session, frame = store().add_frame(session, frame_id, data)
         # la focale può arrivare dal client, che legge l'EXIF prima di ridurre lo
@@ -225,10 +231,10 @@ async def upload_frame(sid: str, image: UploadFile = File(...), meta: str = Form
         # posa e qualità fuori dall'event loop: sono decine di millisecondi di CPU
         pose, quality = await run_in_threadpool(
             _analyse, session, store().frames_dir(session.id) / frame.filename,
-            frame.focal_35mm)
+            frame.focal_35mm, frame_id)
         # Una vista simile non è corrotta: si conserva come gialla e potrà comunque
         # contribuire alla robustezza. Restano bloccanti sfocatura, esposizione e posa.
-        blocking = [reason for reason in quality.reasons if reason != DUPLICATE_VIEW_REASON]
+        blocking = [reason for reason in quality.reasons if reason not in SOFT_REASONS]
 
         def finish(current):
             current.intrinsics = session.intrinsics
@@ -240,27 +246,34 @@ async def upload_frame(sid: str, image: UploadFile = File(...), meta: str = Form
             target.quality = quality
             if target.state != "excluded":
                 target.state = "accepted" if pose and not blocking else "rejected"
+            if target.state == "rejected":
+                # Uno scatto scartato non serve a nulla: si cancella subito, così non
+                # occupa uno dei 20 posti né spazio su disco. Il motivo arriva comunque
+                # al telefono nella risposta.
+                current.frames.remove(target)
+                (store().frames_dir(current.id) / target.filename).unlink(missing_ok=True)
             current.coverage = update_coverage(current)
             current.state = "capturing"
             return target
 
         session, frame = store().mutate(sid, finish)
         return {"frame": frame.model_dump(), "accepted": frame.state == "accepted",
-                "reasons": blocking, "warnings": [DUPLICATE_VIEW_REASON]
-                if DUPLICATE_VIEW_REASON in quality.reasons else [],
+                "reasons": blocking,
+                "warnings": [r for r in quality.reasons if r in SOFT_REASONS],
                 "next_hint": session.coverage.next_hint,
                 "session": store().public(session).model_dump()}
     except ScanError as exc:
         return _fail(exc)
 
 
-def _analyse(session, path, focal_35mm=None):
+def _analyse(session, path, focal_35mm=None, frame_id=None):
     import cv2
     import numpy as np
     image = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
     if image is None:
         raise ScanError(415, "invalid_image", "Immagine illeggibile.", "Riprova a scattare.")
-    return analyse_frame(image, session, store().limits, focal_35mm=focal_35mm)
+    return analyse_frame(image, session, store().limits, focal_35mm=focal_35mm,
+                         exclude_frame_id=frame_id)
 
 
 @router.post("/sessions/{sid}/guide")
@@ -273,6 +286,9 @@ async def guide_frame(sid: str, image: UploadFile = File(...),
     """
     try:
         session = _auth(sid, x_scan_token)
+        if image.size and image.size > 3 * 1024 * 1024:
+            raise ScanError(413, "guide_frame_too_large", "Anteprima troppo grande.",
+                            "Riduci l'anteprima prima di inviarla.")
         data = await image.read()
         if len(data) > 3 * 1024 * 1024:
             raise ScanError(413, "guide_frame_too_large", "Anteprima troppo grande.",
@@ -297,10 +313,11 @@ def _guide(session, data):
     preview_session = copy.deepcopy(session)
     pose, quality = analyse_frame(image, preview_session, limits)
     ids, _ = detect_markers(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), load_mat_spec())
-    duplicate = DUPLICATE_VIEW_REASON in quality.reasons
-    blocking = [r for r in quality.reasons if r != DUPLICATE_VIEW_REASON]
+    soft = [r for r in quality.reasons if r in SOFT_REASONS]
+    duplicate = bool(soft)
+    blocking = [r for r in quality.reasons if r not in SOFT_REASONS]
     checks = {
-        "markers": {"ok": len(ids) >= 1, "value": len(ids),
+        "markers": {"ok": len(ids) >= 2, "value": len(ids),
                     "label": f"{len(ids)} marker visibili"},
         "sharpness": {"ok": not any("sfocata" in r for r in blocking),
                       "value": quality.sharpness, "label": "telefono fermo"},
@@ -312,10 +329,12 @@ def _guide(session, data):
     ready = bool(pose is not None and not blocking and not duplicate)
     if ready:
         hint = "Perfetto: resta fermo, scatto automatico in arrivo."
+    elif ENOUGH_HIGH_REASON in soft:
+        hint = "Abbastanza foto dall'alto: abbassa il telefono quasi a filo del tavolo e continua il giro."
     elif duplicate:
         hint = session.coverage.next_hint or "Spostati ancora attorno all'oggetto."
-    elif not ids:
-        hint = "Inquadra almeno un marker per intero, meglio due."
+    elif len(ids) < 2:
+        hint = "Inquadra almeno due marker per intero."
     elif blocking:
         hint = blocking[0].capitalize() + "."
     else:
@@ -339,15 +358,30 @@ async def list_frames(sid: str, x_scan_token: str | None = Header(None)):
 
 
 @router.get("/sessions/{sid}/frames/{filename}")
-async def get_frame_image(sid: str, filename: str, x_scan_token: str | None = Header(None)):
+async def get_frame_image(sid: str, filename: str, x_scan_token: str | None = Header(None),
+                          thumb: int = Query(0, ge=0, le=800)):
     try:
         _auth(sid, x_scan_token)
         path = store().frame_file(sid, filename)      # nome validato: niente path traversal
         if not path.exists():
             raise ScanError(404, "frame_not_found", "Fotogramma non trovato.", "")
+        if thumb:
+            # le miniature della galleria: 20 foto intere da ~1 MB l'una erano inutili
+            return Response(await run_in_threadpool(_thumbnail, path, thumb),
+                            media_type="image/jpeg")
         return FileResponse(path, media_type="image/jpeg")
     except ScanError as exc:
         return _fail(exc)
+
+
+def _thumbnail(path: Path, size: int) -> bytes:
+    import io
+    from PIL import Image
+    with Image.open(path) as image:
+        image.thumbnail((size, size))
+        out = io.BytesIO()
+        image.convert("RGB").save(out, "JPEG", quality=80)
+        return out.getvalue()
 
 
 @router.patch("/sessions/{sid}/frames/{frame_id}")
@@ -415,7 +449,8 @@ def _reconstruct(session, options: ScanReconstructOptions, report=None):
     poses = [(f["azimuth_deg"], f["elevation_deg"]) for f in frames]
     from .scan_quality import coverage as coverage_of
     info = coverage_of(poses)
-    excluded = len(rejected) / max(1, len(rejected) + len(frames))
+    dropped = len(hull.dropped_views)
+    excluded = (len(rejected) + dropped) / max(1, len(rejected) + len(frames))
     tolerance_raw = height_uncertainty_mm(
         hull.footprint_mm, min(elevations) if elevations else 0.0)
     tolerance = round(tolerance_raw * scale, 1) if tolerance_raw is not None else None
@@ -441,8 +476,11 @@ def _reconstruct(session, options: ScanReconstructOptions, report=None):
             reproj_limit=reprojection_limit(*frame_size)),
         "height_tolerance_mm": tolerance,
         "footprint_mm": footprint,
-        "warnings": warnings_for(info, min(elevations) if elevations else None,
-                                 tolerance, len(frames)),
+        "warnings": ([f"{dropped} foto escluse perché incoerenti con le altre: la posizione "
+                      "della fotocamera era stimata male. Se succede spesso, inquadra più "
+                      "marker nelle viste basse."] if dropped else [])
+                    + warnings_for(info, min(elevations) if elevations else None,
+                                   tolerance, len(frames) - dropped),
     }
 
 
@@ -502,6 +540,9 @@ async def _run_reconstruction(sid: str, session, options: ScanReconstructOptions
 
     try:
         hull, summary = await run_in_threadpool(_reconstruct, session, options, report)
+        # dentro il try: se la scrittura dei file fallisce, la sessione non deve
+        # restare «in corso» per sempre
+        await run_in_threadpool(_write_scan_files, sid, hull)
     except ScanError as exc:
         def fail(current):
             current.state = "capturing"
@@ -531,11 +572,20 @@ async def _run_reconstruction(sid: str, session, options: ScanReconstructOptions
             pass
         return
 
-    for name, data in (("scan.glb", hull.mesh.export(file_type="glb")),
-                       ("scan.stl", hull.mesh.export(file_type="stl"))):
-        (store()._dir(sid) / name).write_bytes(data)
-
     def finish(current):
+        # La calibrazione affinata e le pose ricalcolate valevano solo per questa
+        # elaborazione: senza riportarle, la sessione su disco teneva la focale
+        # stimata e gli errori provvisori, e gli scatti successivi ripartivano da lì.
+        current.intrinsics = session.intrinsics
+        refined = {f.frame_id: f for f in session.frames}
+        for frame in current.frames:
+            source = refined.get(frame.frame_id)
+            if source is None:
+                continue
+            frame.pose = source.pose
+            frame.quality.reasons = source.quality.reasons
+            if frame.state != "excluded":          # scelta dell'utente: non si tocca
+                frame.state = source.state
         current.reconstruction = current.reconstruction.model_copy(update=summary)
         current.reconstruction.error = None
         current.state = "ready"
@@ -545,6 +595,11 @@ async def _run_reconstruction(sid: str, session, options: ScanReconstructOptions
         store().mutate(sid, finish)
     except ScanError:
         pass
+
+
+def _write_scan_files(sid: str, hull):
+    for name, kind in (("scan.glb", "glb"), ("scan.stl", "stl")):
+        (store()._dir(sid) / name).write_bytes(hull.mesh.export(file_type=kind))
 
 
 @router.get("/sessions/{sid}/reconstruction")

@@ -108,6 +108,9 @@ class ScanStore:
 
     def create(self, mat_mode="aruco", note="") -> tuple[ScanSession, str]:
         self.cleanup()
+        if self.active_count() >= self.limits.max_active_sessions:
+            raise ScanError(429, "too_many_sessions", "Troppe scansioni aperte su questo server.",
+                            "Chiudi quelle inutilizzate con «Annulla» o riprova fra mezz'ora.")
         token = secrets.token_urlsafe(32)                   # 256 bit
         now = time.time()
         sid = uuid.uuid4().hex
@@ -171,6 +174,40 @@ class ScanStore:
     def delete(self, sid: str):
         with self._lock:
             shutil.rmtree(self._dir(sid), ignore_errors=True)
+
+    def _session_dirs(self):
+        return [d for d in (self.root.iterdir() if self.root.exists() else [])
+                if d.is_dir() and ID_RE.match(d.name)]
+
+    def active_count(self) -> int:
+        now = time.time()
+        count = 0
+        for d in self._session_dirs():
+            try:
+                raw = json.loads((d / "session.json").read_text(encoding="utf-8"))
+                count += raw.get("expires_at", 0) > now
+            except Exception:
+                continue
+        return count
+
+    def recover_interrupted(self):
+        """All'avvio nessuna ricostruzione può essere davvero in corso. Se il server
+        si era fermato a metà, la sessione restava «in corso» per sempre e ogni nuovo
+        tentativo riceveva 409 fino alla scadenza."""
+        def interrupted(current: ScanSession):
+            if current.reconstruction.status == "running":
+                current.state = "capturing"
+                current.reconstruction = current.reconstruction.model_copy(update={
+                    "status": "failed", "phase": "", "progress": 0.0,
+                    "error": {"code": "interrupted", "message": "Ricostruzione interrotta dal riavvio del server.",
+                              "hint": "Premi di nuovo «Ricostruisci»."}})
+        for d in self._session_dirs():
+            try:
+                raw = json.loads((d / "session.json").read_text(encoding="utf-8"))
+                if raw.get("reconstruction", {}).get("status") == "running":
+                    self.mutate(d.name, interrupted)
+            except Exception:
+                continue
 
     def cleanup(self):
         """Elimina sessioni oltre la vita dei dati o scadute da un pezzo. Gira

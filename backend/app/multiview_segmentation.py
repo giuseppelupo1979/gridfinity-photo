@@ -19,7 +19,11 @@ import numpy as np
 from .camera_pose import project_points_mm
 from .visual_hull import BACKGROUND, OBJECT, UNCERTAIN
 
-SHADOW_LIGHTNESS_DROP = 26     # quanto può scurirsi il tappetino restando "ombra"
+# Quanto può scurirsi il tappetino restando "ombra". Era 26: su una scansione reale
+# l'ombra morbida attorno a un caricatore nero scendeva fino a -75, finiva nella
+# sagoma e allargava l'impronta di 10-16 mm. Un oggetto scuro sta sotto -120.
+SHADOW_LIGHTNESS_DROP = 90
+SHADOW_MAX_CHROMA = 5
 
 
 def mat_plane_mask(shape, spec, rvec, tvec, K, dist=None, margin_mm=2.0):
@@ -106,11 +110,14 @@ def segment_frame(image, spec, rvec, tvec, K, dist=None, sensitivity=0.5,
     # tappetino marcherebbe come oggetto l'intera inquadratura.
     candidate = np.zeros(inside.shape, bool)
     candidate[inside] = distance_from(paper)[inside] > threshold
+    shadow = np.zeros(inside.shape, bool)
     if shadow_rejection:
         # un'ombra è più scura ma dello stesso colore: cala L, non a e b
         d = lab - paper
         chroma = np.sqrt(d[:, :, 1] ** 2 + d[:, :, 2] ** 2)
-        shadow = (d[:, :, 0] < 0) & (d[:, :, 0] > -SHADOW_LIGHTNESS_DROP) & (chroma < 12)
+        # croma misurata sulle ombre reali: al massimo 3,2. Un oggetto anche solo
+        # leggermente colorato sta sopra (quello chiaro dei test: 9,5)
+        shadow = (d[:, :, 0] < 0) & (d[:, :, 0] > -SHADOW_LIGHTNESS_DROP) & (chroma < SHADOW_MAX_CHROMA)
         candidate &= ~shadow
 
     # Fuori dal tappetino c'è la stanza. Ignorarla renderebbe inutili le viste basse,
@@ -141,7 +148,12 @@ def segment_frame(image, spec, rvec, tvec, K, dist=None, sensitivity=0.5,
     obj = cv2.morphologyEx(obj, cv2.MORPH_CLOSE, kernel, iterations=2)
 
     if refine:
+        seed = obj
         obj = _grabcut(image, obj, mat, markers)
+        # GrabCut può accendere zone lontane dello stesso colore (bordo del foglio,
+        # scarpe, mobili: visto su foto reali). Conta solo ciò che tocca il seme.
+        obj = _connected_to(obj, seed)
+    obj = _solid(obj)
     obj[markers > 0] = 0                      # grabCut può sconfinare sui marker
 
     # quanto l'oggetto si distingue dalla stanza: decide se fuori dal tappetino si
@@ -179,19 +191,48 @@ def _grabcut(image, seed, mat, markers, iterations=2):
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
     sure_fg = cv2.erode(seed, kernel, iterations=2)
     near = cv2.dilate(seed, kernel, iterations=3)
+    # La fascia attorno al seme parte come probabile FONDO: come probabile oggetto
+    # insegnava a GrabCut il colore della carta e dell'ombra, e la sagoma si gonfiava.
     gc = np.full(seed.shape, cv2.GC_PR_BGD, np.uint8)
-    gc[near > 0] = cv2.GC_PR_FGD
+    gc[seed > 0] = cv2.GC_PR_FGD
     gc[sure_fg > 0] = cv2.GC_FGD
     gc[(mat > 0) & (near == 0)] = cv2.GC_BGD
     if (gc == cv2.GC_FGD).sum() < 50 or (gc == cv2.GC_BGD).sum() < 50:
         return seed
     try:
+        # GrabCut parte da un k-means col generatore casuale di OpenCV: senza seme fisso
+        # la stessa foto dava misure diverse fino a 0,7 mm da una volta all'altra
+        cv2.setRNGSeed(0)
         cv2.grabCut(image, gc, None, np.zeros((1, 65)), np.zeros((1, 65)), iterations,
                     cv2.GC_INIT_WITH_MASK)
     except cv2.error:
         return seed
     out = np.where((gc == cv2.GC_FGD) | (gc == cv2.GC_PR_FGD), 255, 0).astype(np.uint8)
     return out if out.any() else seed
+
+
+def _solid(mask):
+    """La sagoma di un oggetto pieno non ha buchi. Una parte grigio neutro in mezzo
+    all'oggetto (la piastrina metallica di un caricatore) somiglia a un'ombra e
+    restava un buco: attraverso quel buco ogni vista dall'alto scavava un tunnel
+    dentro l'oggetto, e l'altezza usciva 18 mm invece di 23. Si riempiono i buchi e
+    si chiudono le tacche strette sul bordo (la stessa piastrina vista di taglio)."""
+    from scipy import ndimage
+    if not mask.any():
+        return mask
+    size = max(15, int(round(min(mask.shape[:2]) * .015)) | 1)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
+    closed = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+    return ndimage.binary_fill_holes(closed > 0).astype(np.uint8) * 255
+
+
+def _connected_to(mask, seed):
+    count, labels = cv2.connectedComponents((mask > 0).astype(np.uint8))
+    keep = np.unique(labels[(seed > 0) & (mask > 0)])
+    keep = keep[keep > 0]
+    if not len(keep):
+        return mask
+    return np.isin(labels, keep).astype(np.uint8) * 255
 
 
 def _touches_border(mask, band=2):

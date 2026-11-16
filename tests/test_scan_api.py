@@ -29,6 +29,13 @@ def new_session(client, **kw):
     return body["session"]["id"], body["token"], body
 
 
+def good_photo(index=0):
+    """Scatto vero del tappetino: quelli senza tappetino vengono scartati e, da
+    quando gli scarti si cancellano subito, non restano in sessione."""
+    from tests.test_scan_end_to_end import photo as mat_photo
+    return mat_photo(40.0, index % 10)
+
+
 def upload(client, sid, token, frame_id="f0", data=None):
     return client.post(f"/api/scan/sessions/{sid}/frames",
                        headers={"X-Scan-Token": token},
@@ -62,8 +69,9 @@ def test_pairing_rejects_a_second_phone(client):
 
 def test_upload_is_idempotent_per_frame_id(client):
     sid, token, _ = new_session(client)
-    first = upload(client, sid, token, "abc")
-    again = upload(client, sid, token, "abc")          # rete caduta e reinvio
+    shot = good_photo()
+    first = upload(client, sid, token, "abc", shot)
+    again = upload(client, sid, token, "abc", shot)    # rete caduta e reinvio
     assert first.status_code == again.status_code == 200
     assert first.json()["frame"]["filename"] == again.json()["frame"]["filename"]
     assert len(client.get(f"/api/scan/sessions/{sid}/frames",
@@ -79,7 +87,10 @@ def test_uploaded_frame_is_readable_and_exif_normalised(client):
     r = upload(client, sid, token, "rot", buf.getvalue())
     q = r.json()["frame"]["quality"]
     assert (q["width"], q["height"]) == (1080, 1920), "orientamento EXIF non applicato"
-    name = r.json()["frame"]["filename"]
+    # senza tappetino lo scatto è scartato e cancellato subito: non occupa posto
+    assert r.json()["accepted"] is False
+    assert not list(scan_api.STORE.frames_dir(sid).glob("*.jpg"))
+    name = upload(client, sid, token, "buona", good_photo()).json()["frame"]["filename"]
     got = client.get(f"/api/scan/sessions/{sid}/frames/{name}", headers={"X-Scan-Token": token})
     assert got.status_code == 200 and got.headers["content-type"] == "image/jpeg"
 
@@ -102,11 +113,14 @@ def test_frame_limit_counts_only_usable_frames(client):
     altrimenti si esaurisce il budget con foto che non servono a nulla."""
     sid, token, _ = new_session(client)
     scan_api.STORE.limits.max_frames = 2
+    # uno scarto viene cancellato subito: non deve togliere posto alle foto buone
+    noise = upload(client, sid, token, "rumore")
+    assert noise.status_code == 200 and noise.json()["accepted"] is False
     for i in range(2):
-        assert upload(client, sid, token, f"f{i}").status_code == 200
+        assert upload(client, sid, token, f"f{i}", good_photo(i * 3)).status_code == 200
         client.patch(f"/api/scan/sessions/{sid}/frames/f{i}", json={"state": "accepted"},
                      headers={"X-Scan-Token": token})
-    r = upload(client, sid, token, "f2")
+    r = upload(client, sid, token, "f2", good_photo(6))
     assert r.status_code == 409 and r.json()["code"] == "too_many_frames"
 
 
@@ -119,7 +133,7 @@ def test_path_traversal_blocked(client):
 
 def test_patch_excludes_frame(client):
     sid, token, _ = new_session(client)
-    upload(client, sid, token, "f0")
+    upload(client, sid, token, "f0", good_photo())
     r = client.patch(f"/api/scan/sessions/{sid}/frames/f0", json={"state": "excluded"},
                      headers={"X-Scan-Token": token})
     assert r.status_code == 200 and r.json()["state"] == "excluded"
@@ -260,8 +274,9 @@ def test_huge_phone_photo_is_resized_not_rejected(client):
     limit = scan_api.STORE.limits.store_long_side_px
     assert max(frame["quality"]["width"], frame["quality"]["height"]) == limit
     assert frame["focal_35mm"] == 26.0, "la focale EXIF va letta prima di ridurre"
-    stored = scan_api.STORE.frames_dir(sid) / frame["filename"]
-    assert stored.stat().st_size < 2 * 1024 * 1024, "lo scatto salvato è ancora enorme"
+    from backend.app.scan_sessions import normalise_image
+    stored, _, _, _ = normalise_image(buf.getvalue(), scan_api.STORE.limits)
+    assert len(stored) < 2 * 1024 * 1024, "lo scatto salvato è ancora enorme"
 
 
 def test_focal_can_arrive_in_the_metadata(client):
@@ -303,20 +318,18 @@ def test_unusable_frames_free_their_slot(client):
     sid, token, _ = new_session(client)
     scan_api.STORE.limits.max_frames = 3
     for i in range(3):
-        assert upload(client, sid, token, f"f{i}").status_code == 200
-        # le foto di prova non contengono il tappetino e vengono rifiutate: qui
-        # servono invece scatti buoni, che il limite deve proteggere
+        assert upload(client, sid, token, f"f{i}", good_photo(i * 3)).status_code == 200
         client.patch(f"/api/scan/sessions/{sid}/frames/f{i}", json={"state": "accepted"},
                      headers={"X-Scan-Token": token})
 
     # con tutti gli scatti validi il limite vale davvero
-    full = upload(client, sid, token, "uno-di-troppo")
+    full = upload(client, sid, token, "uno-di-troppo", good_photo(9))
     assert full.status_code == 409 and full.json()["code"] == "too_many_frames"
 
     # marcandone uno come inservibile, il posto si libera al prossimo scatto
     client.patch(f"/api/scan/sessions/{sid}/frames/f1", json={"state": "excluded"},
                  headers={"X-Scan-Token": token})
-    again = upload(client, sid, token, "nuovo")
+    again = upload(client, sid, token, "nuovo", good_photo(9))
     assert again.status_code == 200, again.text
 
     frames = client.get(f"/api/scan/sessions/{sid}/frames",

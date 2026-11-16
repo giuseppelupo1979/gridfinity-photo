@@ -45,6 +45,9 @@ def coverage(poses, sectors=AZIMUTH_SECTORS):
     band_score = len(bands) / len(ELEVATION_BANDS)
     gap_penalty = 1.0 if gap <= 90.0 else max(0.0, 1.0 - (gap - 90.0) / 180.0)
     score = (0.55 * azimuth_score + 0.25 * band_score + 0.20 * gap_penalty)
+    # senza viste basse l'altezza non si misura: la copertura non può dirsi buona
+    if LOW_BAND_INDEX not in bands:
+        score *= 0.6
     return {"covered_sectors": covered, "elevation_bands": bands,
             "largest_gap_deg": round(gap, 1), "coverage_score": round(float(score), 3)}
 

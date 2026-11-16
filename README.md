@@ -136,7 +136,8 @@ Motore solido su **trimesh + Manifold** (booleane robuste) e **Shapely** (2D).
      il minimo indicato);
   3. piedini profilo Gridfinity `(0; 35,6) (0,8; 37,2) (2,6; 37,2) (4,75; 41,5)` +
      corpo `42·n − 0,5`;
-  4. base lite: svuota fino a `pavimento − 1,6` (il fondo tasca resta pieno);
+  4. base lite: svuota da sotto i piedini di ogni cella (pareti 1,2 mm, solaio 1,2 mm
+     sotto la tasca); esclude magneti e viti, che cadrebbero nel vuoto;
   5. tasche (una o in griglia), apertura superiore, smusso bordo, supporti;
   6. magneti Ø6,5×2,4 ± smusso conico, viti Ø3×6, foro espulsione;
   7. **stacking lip**: anello col profilo speculare del piede (+0,5 mm di gioco), così
@@ -232,8 +233,10 @@ Ogni controllo ha un'icona **ⓘ** con la spiegazione contestuale. In sintesi:
 
 1. **01 · Acquisizione** — trascina la foto, poi «Rileva foglio e oggetto». Se il
    foglio non viene trovato, clicca i quattro angoli sulla foto (in qualsiasi ordine).
-2. **02 · Misure e forma** — altezza oggetto (per la parallasse: **misurala col
-   calibro**, la foto da sola non può ricavarla), distanza di scatto (ignorata se la
+2. **02 · Misure e forma** — altezza oggetto, **misurata col calibro** (la foto da
+   sola non può ricavarla). Propone l'Altezza Z del contenitore e corregge la
+   prospettiva considerando metà altezza, dove di solito l'oggetto è più largo:
+   su un caricatore alto 23 mm e largo 106 la sagoma esce 106,4–106,9 mm, distanza di scatto (ignorata se la
    foto ha EXIF), sensibilità ombre, modalità forma, levigatura. Ogni modifica
    rianalizza da sola.
 3. **Correzione maschera** — sopra l'anteprima: «+ Aggiungi» / «− Cancella» + raggio;
@@ -247,7 +250,8 @@ Ogni controllo ha un'icona **ⓘ** con la spiegazione contestuale. In sintesi:
    largo circa 19 mm, quindi **22–26 mm di larghezza** stanno comodi per un dito,
    40 mm e oltre per due. La profondità viene limitata al raggio: oltre si creerebbe
    un sottosquadro non stampabile.
-5. **Download** — STL (stampa), 3MF (unità già dichiarate), Ricetta (JSON per
+5. **Download** — STL (stampa), 3MF (unità già dichiarate), Ricetta (JSON da
+   ricaricare con «Carica ricetta salvata»; JSON per
    riprodurre/modificare il modello in seguito).
 
 ### Dimensioni del contenitore
@@ -423,6 +427,10 @@ vale più e il telefono deve ripartire da un QR nuovo.
   segnale: per questo la misura col righello è obbligatoria.
 - **Oggetto quasi bianco su carta bianca**: può non essere isolabile. L'app lo
   dichiara invece di inventare una sagoma.
+- **Oggetto grigio perfettamente neutro**: per l'app un'ombra è carta più scura
+  dello stesso colore, quindi un grigio senza alcuna tinta può essere preso per
+  ombra. Basta una leggera tinta (croma oltre 5) per distinguerlo; altrimenti
+  pennello o sensibilità ombre più alta.
 
 ### Sul server pubblico
 
@@ -451,7 +459,7 @@ gridfinity.giuseppelupo.net {
 
 | Componente | Versione |
 |---|---|
-| Python | ≥ 3.11 (testato con 3.14) |
+| Python | 3.11–3.14 (testato con 3.13). Il 3.15 non va: scikit-image non ha ancora pacchetti pronti |
 | Node.js | ≥ 20 (solo per la build del frontend) |
 | Librerie Python | vedi `requirements.txt` (FastAPI, OpenCV headless, NumPy, Shapely, trimesh, **manifold3d**, Pillow) |
 | Sistema | macOS o Linux; su Linux servono `libgl1` e `libglib2.0-0` per OpenCV |
@@ -478,7 +486,10 @@ chmod +x run.sh
 ./run.sh
 ```
 
-Al primo avvio crea `.venv`, installa le dipendenze, compila il frontend e avvia
+Al primo avvio crea `.venv` col primo Python supportato (3.13, 3.12, 3.14, 3.11; si
+forza con `GF_PYTHON=python3.12`), e lo ricrea da solo se l'interprete originale non
+esiste più. Reinstalla le dipendenze solo quando `requirements.txt` cambia (versioni
+bloccate), compila il frontend e avvia
 uvicorn su `http://127.0.0.1:8000`. I file generati finiscono in `jobs/` (auto-pulizia
 dopo 24 h).
 
@@ -523,7 +534,7 @@ cd /opt/gridfinity/app
 sudo -u gridfinity python3 -m venv .venv
 sudo -u gridfinity .venv/bin/pip install -r requirements.txt
 cd frontend && sudo -u gridfinity npm install && sudo -u gridfinity npm run build && cd ..
-sudo -u gridfinity .venv/bin/pytest -q   # 13 test, tutti verdi prima di andare avanti
+sudo -u gridfinity .venv/bin/pytest -q   # tutti verdi prima di andare avanti
 ```
 
 ### 3. Servizio systemd
@@ -631,7 +642,7 @@ automatica (24 h); il volume la rende persistente tra i riavvii.
 ## Test e calibrazione
 
 ```bash
-.venv/bin/pytest -q      # 13 test
+.venv/bin/pytest -q      # ~120 test, circa 3 minuti; non toccano jobs/ (usano GF_JOBS_DIR)
 ```
 
 La suite crea un A4 sintetico con rettangolo 80×40 mm e verifica: dimensioni frontali e

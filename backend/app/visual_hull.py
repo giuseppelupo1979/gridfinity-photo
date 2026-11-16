@@ -41,6 +41,7 @@ class HullResult:
     watertight: bool = False
     footprint_mm: list = field(default_factory=list)
     view_support: np.ndarray | None = None      # quante viste confermano ogni voxel
+    dropped_views: list = field(default_factory=list)   # frame_id esclusi perché incoerenti
 
 
 def _grid(origin, shape, voxel):
@@ -175,6 +176,47 @@ def footprint_from_occupancy(occupancy, origin_mm, voxel_mm, simplify_mm=0.4):
     return [[round(float(x), 3), round(float(y), 3)] for x, y in pts]
 
 
+MAX_VIEW_DISSENT = .15
+
+
+def inconsistent_views(frames, origin, shape, voxel_mm, max_dissent=MAX_VIEW_DISSENT):
+    """Viste che contraddicono la maggioranza su una parte grossa del volume.
+
+    Una posa sbagliata (succede con viste radenti e pochi marker: la soluzione
+    planare ha due minimi quasi equivalenti) proietta la silhouette nel posto
+    sbagliato e scava via l'oggetto. In una scansione reale 4 viste consecutive ne
+    scavavano dal 32 al 68%, mentre le altre nove concordavano (1-7%): il risultato
+    era un guscio a L da 51 cm³ invece di un blocco da 166. Qui si misura, per ogni
+    vista, quanta parte dei voxel che la maggioranza vede come oggetto lei vede
+    come fondo, e si escludono quelle oltre la soglia.
+    """
+    n = len(frames)
+    if n < 4:
+        return []
+    pts = _grid(origin, shape, voxel_mm)
+    values = np.empty((n, len(pts)), np.uint8)
+    for i, f in enumerate(frames):
+        uv = project_points_mm(pts, f["rvec"], f["tvec"], f["K"], f.get("dist"))
+        mask = f["silhouette"]; h, w = mask.shape[:2]
+        u = np.rint(uv[:, 0]).astype(np.int64); v = np.rint(uv[:, 1]).astype(np.int64)
+        seen = (u >= 0) & (u < w) & (v >= 0) & (v < h)
+        values[i] = UNCERTAIN
+        values[i, seen] = mask[v[seen], u[seen]]
+    is_obj, is_bg = values >= 200, values <= 40
+    votes_obj, votes_bg = is_obj.sum(0), is_bg.sum(0)
+    core = (votes_obj >= .6 * (votes_obj + votes_bg)) & (votes_obj + votes_bg >= max(3, n // 2))
+    if core.sum() < 50:
+        return []
+    dissent = (is_bg & core).sum(1) / np.maximum(1, (is_obj | is_bg)[:, core].sum(1))
+    # Soglia relativa: ogni vista buona scava una parte dei voxel «di maggioranza»
+    # (vede di profilo solo i propri lati), quindi conta lo scarto dalle altre. Sui
+    # dati reali le viste sbagliate scavavano 32-68%, le buone 1-7%.
+    limit = max(.25, 3 * float(np.median(dissent)))
+    order = np.argsort(-dissent)
+    bad = [int(i) for i in order if dissent[i] > limit][: max(0, n - 3)]
+    return sorted(bad)
+
+
 def reconstruct(frames, mat_spec, voxel_coarse_mm=2.0, voxel_fine_mm=1.0, max_outlier_views=0,
                 max_height_mm=200.0, margin_mm=5.0, memory_budget_mb=512, progress=None):
     """Ricostruzione completa in due passate: una griglia grossolana su tutta la
@@ -193,6 +235,13 @@ def reconstruct(frames, mat_spec, voxel_coarse_mm=2.0, voxel_fine_mm=1.0, max_ou
     say = progress or (lambda phase, value: None)
     say("hull_coarse", 0.0)
     shape, org = shape_for(voxel_coarse_mm, origin, extent)
+    check_voxel = max(voxel_coarse_mm, 3.0)
+    check_shape, _ = shape_for(check_voxel, origin, extent)
+    bad = inconsistent_views(frames, org, check_shape, check_voxel)
+    dropped = [frames[i].get("frame_id") for i in bad]
+    frames = [f for i, f in enumerate(frames) if i not in bad]
+    # la tolleranza in numero di viste vale per l'insieme rimasto
+    max_outlier_views = min(max_outlier_views, max(0, len(frames) - 2))
     occupancy, _ = carve(frames, org, shape, voxel_coarse_mm, max_outlier_views, memory_budget_mb,
                          progress=lambda p: say("hull_coarse", p))
     occupancy = clean_occupancy(occupancy)
@@ -233,4 +282,4 @@ def reconstruct(frames, mat_spec, voxel_coarse_mm=2.0, voxel_fine_mm=1.0, max_ou
         surface_area_cm2=round(float(mesh.area) / 100.0, 2),
         watertight=bool(mesh.is_watertight),
         footprint_mm=footprint_from_occupancy(fine, fine_org, voxel_used),
-        view_support=support)
+        view_support=support, dropped_views=dropped)

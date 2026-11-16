@@ -1,8 +1,5 @@
-import React, {useEffect,useRef,useState} from "react";
+import React, {Suspense,lazy,useEffect,useRef,useState} from "react";
 import {createRoot} from "react-dom/client";
-import * as THREE from "three";
-import {GLTFLoader} from "three/examples/jsm/loaders/GLTFLoader.js";
-import {OrbitControls} from "three/examples/jsm/controls/OrbitControls.js";
 import MobileScan from "./scan/MobileScan";
 import ScanPanel from "./scan/ScanPanel";
 import {sessionFromQuery} from "./scan/api";
@@ -13,29 +10,41 @@ type Analysis={analysis_id:string;outline_mm:number[][];bbox_mm:number[];area_mm
 const defaults={grid_x:3,grid_y:2,height_z:4,clearance_mm:.5,top_extra_mm:0,cavity_count:1,cavity_layout:"auto",pocket_depth_mm:null as number|null,floor_z_mm:5.95,rim_chamfer_mm:1.2,magnets:true,screws:false,magnet_chamfer:false,stacking_lip:false,lite_base:false,rest_pads:"none",pad_size_mm:12,pad_height_mm:4,finger_scallops:"none",scallop_radius_mm:11,scallop_depth_mm:9,scallop_width_mm:24,through_hole_mm:0,label_tab:"none",label_height_mm:8,label_depth_mm:2,embossed_text:"",text_depth_mm:.6,filename_prefix:"gridfinity_photo"};
 const acqDefaults={object_height_mm:0,distance_mm:600,shadow_sensitivity:.5,shape_mode:"raw",smooth:false,corner_radius_mm:3};
 
-function Viewer({data}:{data?:string}){
- const host=useRef<HTMLDivElement>(null);
- useEffect(()=>{if(!host.current)return; const el=host.current,scene=new THREE.Scene();scene.background=new THREE.Color("#0b1215");
- const cam=new THREE.PerspectiveCamera(42,el.clientWidth/el.clientHeight,.1,1000);cam.position.set(120,-150,110);
- const renderer=new THREE.WebGLRenderer({antialias:true});renderer.setSize(el.clientWidth,el.clientHeight);el.appendChild(renderer.domElement);
- scene.add(new THREE.HemisphereLight(0xffffff,0x203038,3));const light=new THREE.DirectionalLight(0xffffff,3);light.position.set(80,-50,160);scene.add(light);
- const grid=new THREE.GridHelper(250,10,0x284a51,0x17272c);grid.rotation.x=Math.PI/2;scene.add(grid);const controls=new OrbitControls(cam,renderer.domElement);controls.target.set(0,0,12);
- let disposed=false;if(data){const bytes=Uint8Array.from(atob(data),c=>c.charCodeAt(0));new GLTFLoader().parse(bytes.buffer,"",g=>{g.scene.traverse(o=>{if((o as THREE.Mesh).isMesh)(o as THREE.Mesh).material=new THREE.MeshStandardMaterial({color:"#ec6849",roughness:.55,metalness:.05})});scene.add(g.scene)},console.error)}
- const loop=()=>{if(disposed)return;renderer.render(scene,cam);requestAnimationFrame(loop)};loop();
- return()=>{disposed=true;renderer.dispose();el.replaceChildren()}},[data]);return <div className="viewer" ref={host}/>;
-}
+// three.js sta in un modulo separato: la pagina del telefono non lo scarica mai
+const LazyViewer=lazy(()=>import("./Viewer"));
+function Viewer({data}:{data?:string}){return <Suspense fallback={<div className="viewer"/>}><LazyViewer data={data}/></Suspense>}
+type Edit={x_mm:number,y_mm:number,radius_mm:number,mode:string};
+type Acq=typeof acqDefaults;
+const SHAPE_KEYS=["shape_mode","smooth","corner_radius_mm"];
 
 let closeOpenInfo=()=>{};
+const POP_W=238;
 function Info({title,text}:{title:string;text:string}){
- const [open,setOpen]=useState(false);const [pos,setPos]=useState("l");const ref=useRef<HTMLSpanElement>(null);
- useEffect(()=>{if(!open)return;const h=(e:MouseEvent)=>{if(!ref.current?.contains(e.target as Node))setOpen(false)};document.addEventListener("click",h);return()=>document.removeEventListener("click",h)},[open]);
+ // Fumetto in posizione fissa calcolata dall'icona e tenuta dentro la finestra: con il
+ // posizionamento relativo al pannello usciva dallo schermo, a sinistra o in basso.
+ const [pos,setPos]=useState<React.CSSProperties|null>(null);const ref=useRef<HTMLSpanElement>(null);
+ useEffect(()=>{if(!pos)return;const close=()=>setPos(null);
+  const h=(e:MouseEvent)=>{if(!ref.current?.contains(e.target as Node))close()};
+  const k=(e:KeyboardEvent)=>{if(e.key==="Escape")close()};
+  document.addEventListener("click",h);document.addEventListener("keydown",k);
+  // un fumetto fisso non segue lo scorrimento del pannello: meglio chiuderlo
+  window.addEventListener("scroll",close,true);window.addEventListener("resize",close);
+  return()=>{document.removeEventListener("click",h);document.removeEventListener("keydown",k);window.removeEventListener("scroll",close,true);window.removeEventListener("resize",close)}},[pos]);
+ function toggle(el:Element){
+  if(pos){setPos(null);return}
+  closeOpenInfo();closeOpenInfo=()=>setPos(null);
+  const r=el.getBoundingClientRect(),m=8;
+  const left=Math.min(Math.max(m,r.left-8),window.innerWidth-POP_W-m);
+  const below=window.innerHeight-r.bottom,above=r.top;
+  setPos(below>=240||below>=above
+   ?{left,top:r.bottom+6,maxHeight:below-6-m}
+   :{left,bottom:window.innerHeight-r.top+6,maxHeight:above-6-m});
+ }
  return <span className="info" ref={ref}>
-  <span role="button" tabIndex={0} aria-label={`Informazioni: ${title}`} className="infoi"
-   onClick={e=>{e.preventDefault();e.stopPropagation();if(open){setOpen(false);return}closeOpenInfo();closeOpenInfo=()=>setOpen(false);
-    const r=(e.currentTarget as Element).getBoundingClientRect();const c=(e.currentTarget as Element).closest("aside,.split,main")?.getBoundingClientRect();
-    setPos((c&&r.left+250>c.right?"r":"l")+(r.top>window.innerHeight-230?" up":""));setOpen(true)}}
-   onKeyDown={e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();(e.currentTarget as HTMLElement).click()}}}>i</span>
-  {open&&<span className={`infopop ${pos}`} onClick={e=>{e.preventDefault();e.stopPropagation()}}><b>{title}</b>{text}</span>}
+  <span role="button" tabIndex={0} aria-label={`Informazioni: ${title}`} aria-expanded={!!pos} className="infoi"
+   onClick={e=>{e.preventDefault();e.stopPropagation();toggle(e.currentTarget)}}
+   onKeyDown={e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();toggle(e.currentTarget)}}}>i</span>
+  {pos&&<span className="infopop" role="tooltip" style={pos} onClick={e=>{e.preventDefault();e.stopPropagation()}}><b>{title}</b>{text}</span>}
  </span>
 }
 
@@ -46,17 +55,29 @@ function Field({label,value,onChange,min=0,max=100,step=.1,unit="mm",info}:{labe
 function App(){
  const [file,setFile]=useState<File>();const [source,setSource]=useState("");const [analysis,setAnalysis]=useState<Analysis>();const [params,setParams]=useState({...defaults});const [acq,setAcq]=useState({...acqDefaults});const [glb,setGlb]=useState<string>();const [job,setJob]=useState("");const [stale,setStale]=useState(false);const [fix,setFix]=useState<number[]|null>(null);const [busy,setBusy]=useState("");const [message,setMessage]=useState("Carica una foto per iniziare.");const [corners,setCorners]=useState<number[][]>([]);const img=useRef<HTMLImageElement>(null);const lastCorners=useRef<number[][]|undefined>(undefined);
  const [scanning,setScanning]=useState(false);
+ // riferimenti all'ultimo stato: le analisi rimandate e i timer non devono usare valori vecchi
+ const fileRef=useRef<File|undefined>(undefined);fileRef.current=file;
+ const acqRef=useRef<Acq>(acq);acqRef.current=acq;
+ const applied=useRef<Acq>(acq);            // misure dell'ultima analisi riuscita
+ const edits=useRef<Edit[]>([]);            // pennello: va rispedito a ogni rianalisi
+ const analyzing=useRef(false);const rerun=useRef<{manual?:number[][]}|null>(null);
+ const genSeq=useRef(0);const recipeInput=useRef<HTMLInputElement>(null);
  const [brush,setBrush]=useState({mode:"off" as "off"|"add"|"erase",radius:4});const [cursor,setCursor]=useState<{x:number,y:number}|null>(null);const stroke=useRef<{x:number,y:number}[]>([]);const maskImg=useRef<HTMLImageElement>(null);
  const patch=(k:string,v:unknown)=>setParams(p=>({...p,[k]:v}));
  const patchA=(k:string,v:unknown)=>setAcq(a=>({...a,[k]:v}));
  const int=(v:string,min:number,max:number)=>Math.min(max,Math.max(min,Math.round(+v||min)));
  async function analyze(manual?:number[][]){
-  if(!file||busy)return;
+  const file=fileRef.current;if(!file)return;
+  // Prima una modifica fatta durante un'altra elaborazione veniva scartata in silenzio:
+  // ora si accoda e parte appena finisce quella in corso, con i valori più recenti.
+  if(analyzing.current){rerun.current={manual};return}
+  analyzing.current=true;
   const controller=new AbortController();
   const timeout=window.setTimeout(()=>controller.abort(),120_000);
   try{
    setBusy("Preparazione foto…");
-   const shot=await prepareShot(file);
+   // 4000 px: a 2400 il foglio scendeva a ~0,15 mm per pixel, peggio della scala di lavoro
+   const shot=await prepareShot(file,4000);
    const naturalWidth=img.current?.naturalWidth||shot.width;
    const naturalHeight=img.current?.naturalHeight||shot.height;
    const scaledCorners=manual?.length===4
@@ -64,19 +85,24 @@ function App(){
     :undefined;
    const fd=new FormData();
    fd.append("image",shot.blob,"foto.jpg");
-   fd.append("options",JSON.stringify({corners:scaledCorners,...acq,
-    focal_35mm:shot.focal35,parallax_enabled:true,simplify_mm:.3}));
+   const a=acqRef.current;
+   fd.append("options",JSON.stringify({corners:scaledCorners,...a,
+    distance_mm:Math.max(100,a.distance_mm||600),object_height_mm:Math.max(0,a.object_height_mm||0),
+    focal_35mm:shot.focal35,parallax_enabled:true,simplify_mm:.3,mask_edits:edits.current}));
    setBusy("Caricamento e analisi…");
    const r=await fetch("/api/analyze",{method:"POST",body:fd,signal:controller.signal});
    const contentType=r.headers.get("content-type")||"";
    const j=contentType.includes("application/json")?await r.json():null;
    if(!r.ok){
     const detail=j?[j.message,j.hint].filter(Boolean).join(" "):`Errore del server (${r.status}).`;
+    if(j?.code==="object_not_found"&&edits.current.length){
+     edits.current=[];setMessage(detail+" Le correzioni del pennello sono state azzerate.");return}
     setMessage(detail||"Non è stato possibile analizzare la foto.");
     if(j?.code==="sheet_not_found")setCorners([]);
     return;
    }
    if(!j)throw new Error("risposta del server non valida");
+   applied.current=a;
    lastCorners.current=manual?.length===4?manual:undefined;
    setAnalysis(j);
    setMessage(j.warnings?.[0]||"Sagoma rilevata. Controlla le misure.");
@@ -88,44 +114,100 @@ function App(){
     :"Caricamento o analisi non riusciti. Controlla la connessione e riprova.");
   }finally{
    window.clearTimeout(timeout);
-   setBusy("");
+   setBusy("");analyzing.current=false;
+   const again=rerun.current;rerun.current=null;
+   if(again)analyze(again.manual);
   }
  }
- async function generate(){if(!analysis)return;setBusy("Generazione 3D…");const r=await fetch("/api/generate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({outline_mm:analysis.outline_mm,params})});const j=await r.json();setBusy("");
-  if(!r.ok){
-   // il modello a schermo non corrisponde più ai parametri: marcalo e togli i download,
-   // altrimenti si scarica un STL che non è quello impostato
-   setStale(true);setJob("");
-   setFix(j.minimum_grid?[Math.max(params.grid_x,j.minimum_grid[0]),Math.max(params.grid_y,j.minimum_grid[1])]:null);
-   setMessage(j.message+" "+j.hint);return}
-  setStale(false);setFix(null);setGlb(j.mesh_glb_b64);setJob(j.job_id);setMessage(`Pronto · ${j.stats.volume_cm3} cm³ · ${j.stats.watertight?"chiuso":"errore mesh"}`)}
+ // Forma e levigatura agiscono sul contorno: si ricalcolano dalla maschera già sul
+ // server in un attimo, invece di ricaricare e rianalizzare tutta la foto.
+ async function reshape(){
+  if(!analysis||!/^[0-9a-f]{32}$/.test(analysis.analysis_id))return;
+  const a=acqRef.current;
+  try{
+   const r=await fetch("/api/mask/refine",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({analysis_id:analysis.analysis_id,edits:[],simplify_mm:.3,
+     shape_mode:a.shape_mode,smooth:a.smooth,corner_radius_mm:a.corner_radius_mm})});
+   const j=await r.json().catch(()=>null);
+   if(!r.ok||!j){if(j?.code==="analysis_expired")analyze(lastCorners.current);else setMessage(j?`${j.message} ${j.hint}`:"Aggiornamento forma non riuscito.");return}
+   applied.current={...applied.current,shape_mode:a.shape_mode,smooth:a.smooth,corner_radius_mm:a.corner_radius_mm};
+   setAnalysis(x=>x&&({...x,outline_mm:j.outline_mm,preview_png_b64:j.preview_png_b64,bbox_mm:j.bbox_mm,area_mm2:j.area_mm2}));
+   setMessage("Forma aggiornata. Il modello si rigenera.");
+  }catch{setMessage("Server non raggiungibile: riprova.")}
+ }
+ async function generate(){if(!analysis)return;
+  // Numero di sequenza: risposte arrivate fuori ordine non devono sostituire il
+  // modello più recente con uno vecchio.
+  const seq=++genSeq.current;setBusy("Generazione 3D…");
+  try{
+   const r=await fetch("/api/generate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({outline_mm:analysis.outline_mm,params})});
+   const j=await r.json().catch(()=>null);
+   if(seq!==genSeq.current)return;
+   if(!r.ok||!j){
+    // il modello a schermo non corrisponde più ai parametri: marcalo e togli i download,
+    // altrimenti si scarica un STL che non è quello impostato
+    setStale(true);setJob("");
+    setFix(j?.minimum_grid?[Math.max(params.grid_x,j.minimum_grid[0]),Math.max(params.grid_y,j.minimum_grid[1])]:null);
+    setMessage(j?`${j.message} ${j.hint}`:`Errore del server (${r.status}).`);return}
+   setStale(false);setFix(null);setGlb(j.mesh_glb_b64);setJob(j.job_id);
+   setMessage([`Pronto · ${j.stats.volume_cm3} cm³ · ${j.stats.watertight?"chiuso":"errore mesh"}`,...(j.stats.warnings||[])].join(" · "));
+  }catch{
+   // prima un errore di rete lasciava «Generazione 3D…» a schermo per sempre
+   if(seq===genSeq.current){setStale(true);setJob("");setMessage("Generazione non riuscita: controlla che il server sia acceso e riprova.")}
+  }finally{if(seq===genSeq.current)setBusy("")}
+ }
  useEffect(()=>{if(!analysis)return;const t=setTimeout(generate,700);return()=>clearTimeout(t)},[analysis,params]);
- useEffect(()=>{if(!file||!analysis)return;const t=setTimeout(()=>analyze(lastCorners.current),700);return()=>clearTimeout(t)},[acq]);
- function useScan(outline:number[][],heightMm:number){
+ useEffect(()=>{if(!file||!analysis)return;
+  // confronto con l'ultima analisi applicata, non col render precedente: così una
+  // modifica annullata dal debounce non va persa
+  const changed=(Object.keys(acq) as (keyof Acq)[]).filter(k=>acq[k]!==applied.current[k]);
+  if(!changed.length)return;
+  const shapeOnly=changed.every(k=>SHAPE_KEYS.includes(k));
+  const t=setTimeout(()=>shapeOnly?reshape():analyze(lastCorners.current),shapeOnly?200:700);return()=>clearTimeout(t)},[acq]);
+ function applyScan(outline:number[][],heightMm:number){applyOutline(outline,"scan",heightMm)}
+ function applyOutline(outline:number[][],origin:string,heightMm?:number){
   // l'impronta della scansione entra dove entrerebbe quella della foto: da qui in
   // poi il generatore del bin non sa (e non deve sapere) da dove arriva
   // La vecchia foto va disattivata prima di aggiornare `acq`: altrimenti l'effetto
   // che rianalizza la foto sovrascrive la scansione dopo 700 ms.
   if(source)URL.revokeObjectURL(source);
-  setFile(undefined);setSource("");lastCorners.current=undefined;
+  setFile(undefined);setSource("");lastCorners.current=undefined;edits.current=[];setCorners([]);
   const xs=outline.map(p=>p[0]), ys=outline.map(p=>p[1]);
-  setAnalysis({analysis_id:"scan",outline_mm:outline,
+  setAnalysis({analysis_id:origin,outline_mm:outline,
    bbox_mm:[+(Math.max(...xs)-Math.min(...xs)).toFixed(2),+(Math.max(...ys)-Math.min(...ys)).toFixed(2)],
    area_mm2:0,preview_png_b64:"",parallax_scale:1,warnings:[]});
+  setScanning(false);
+  if(heightMm===undefined)return;
   patchA("object_height_mm",Math.round(heightMm*10)/10);
   const suggested=Math.max(1,Math.min(20,Math.ceil((heightMm+6)/7)));
   setParams(p=>({...p,height_z:suggested}));
-  setScanning(false);
   setMessage(`Scansione applicata · altezza ${heightMm.toFixed(1)} mm · altezza Z proposta ${suggested}`);
  }
- function choose(f:File){if(source)URL.revokeObjectURL(source);setFile(f);setSource(URL.createObjectURL(f));setAnalysis(undefined);setGlb(undefined);setJob("");setStale(false);setFix(null);lastCorners.current=undefined;setMessage("Foto pronta. Avvia il rilevamento.")}
+ // La ricetta si scaricava ma non c'era modo di ricaricarla: ora ripristina sagoma e parametri.
+ async function importRecipe(f:File){
+  try{
+   const recipe=JSON.parse(await f.text());
+   const r=await fetch("/api/recipe/import",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({recipe_json:recipe})});
+   const j=await r.json();
+   if(!r.ok){setMessage(`${j.message} ${j.hint}`);return}
+   applyOutline(j.outline_mm,"recipe");setParams({...defaults,...j.params});
+   setMessage("Ricetta caricata: sagoma e parametri ripristinati.");
+  }catch{setMessage("File non leggibile: serve il JSON scaricato col pulsante «Ricetta».")}
+  finally{if(recipeInput.current)recipeInput.current.value=""}
+ }
+ function redoCorners(){setAnalysis(undefined);setGlb(undefined);setJob("");setStale(false);setCorners([]);edits.current=[];lastCorners.current=undefined;
+  setMessage("Clicca i quattro angoli del foglio sulla foto, in qualsiasi ordine.")}
+ function choose(f:File){if(source)URL.revokeObjectURL(source);setFile(f);setSource(URL.createObjectURL(f));setAnalysis(undefined);setGlb(undefined);setJob("");setStale(false);setFix(null);lastCorners.current=undefined;edits.current=[];setCorners([]);applied.current=acqRef.current;setMessage("Foto pronta. Avvia il rilevamento.")}
  function clickCorner(e:React.MouseEvent){if(!img.current||!file||analysis)return;const r=img.current.getBoundingClientRect();const x=(e.clientX-r.left)*img.current.naturalWidth/r.width,y=(e.clientY-r.top)*img.current.naturalHeight/r.height;const next=[...corners,[x,y]];setCorners(next);if(next.length===4)analyze(next)}
  function brushPoint(e:React.PointerEvent){const el=maskImg.current!;const r=el.getBoundingClientRect();const portrait=el.naturalHeight>=el.naturalWidth;return {x:(e.clientX-r.left)/r.width*(portrait?210:297),y:(e.clientY-r.top)/r.height*(portrait?297:210)}}
  async function endStroke(){const pts=stroke.current;stroke.current=[];if(!analysis||!pts.length||brush.mode==="off")return;
-  const edits=pts.map(p=>({x_mm:p.x,y_mm:p.y,radius_mm:brush.radius,mode:brush.mode}));
-  const r=await fetch("/api/mask/refine",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({analysis_id:analysis.analysis_id,edits,simplify_mm:.3})});const j=await r.json();
-  if(!r.ok){setMessage(j.message+" "+j.hint);return}
-  setAnalysis(a=>a&&({...a,outline_mm:j.outline_mm,preview_png_b64:j.preview_png_b64,bbox_mm:j.bbox_mm,area_mm2:j.area_mm2}));setMessage("Maschera corretta. Il modello si rigenera.")}
+  const stroke_=pts.map(p=>({x_mm:p.x,y_mm:p.y,radius_mm:brush.radius,mode:brush.mode}));
+  try{
+   const r=await fetch("/api/mask/refine",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({analysis_id:analysis.analysis_id,edits:stroke_,simplify_mm:.3})});const j=await r.json().catch(()=>null);
+   if(!r.ok||!j){setMessage(j?`${j.message} ${j.hint}`:"Correzione non riuscita.");return}
+   edits.current=[...edits.current,...stroke_];
+  setAnalysis(a=>a&&({...a,outline_mm:j.outline_mm,preview_png_b64:j.preview_png_b64,bbox_mm:j.bbox_mm,area_mm2:j.area_mm2}));setMessage("Maschera corretta. Il modello si rigenera.")
+  }catch{setMessage("Server non raggiungibile: la correzione non è stata applicata.")}}
  function brushDown(e:React.PointerEvent){if(brush.mode==="off")return;(e.target as Element).setPointerCapture(e.pointerId);stroke.current=[brushPoint(e)]}
  function brushMove(e:React.PointerEvent){const el=maskImg.current;if(!el)return;const r=el.getBoundingClientRect();setCursor({x:e.clientX-r.left,y:e.clientY-r.top});
   if(brush.mode==="off"||!stroke.current.length||!(e.buttons&1))return;const p=brushPoint(e);const last=stroke.current[stroke.current.length-1];if(Math.hypot(p.x-last.x,p.y-last.y)>brush.radius*.6)stroke.current.push(p)}
@@ -137,8 +219,12 @@ function App(){
     <label className="drop" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();const f=e.dataTransfer.files[0];if(f)choose(f)}}><input type="file" accept="image/*" onChange={e=>e.target.files?.[0]&&choose(e.target.files[0])}/><span>↑</span><strong>Trascina la foto A4</strong><small>JPEG o PNG · foglio interamente visibile</small></label>
     {file&&<button className="primary" disabled={!!busy} onClick={()=>analyze()}>Rileva foglio e oggetto</button>}
     <button className="scanstart" onClick={()=>setScanning(true)}>Scansione 3D con smartphone<Info title="Scansione 3D con smartphone" text="Alternativa alla foto singola: il telefono scatta 8-16 foto girando attorno all'oggetto e il computer ne ricostruisce l'ingombro 3D, ricavando anche l'altezza senza calibro. Serve il tappetino A4 con i marker stampato al 100% (assets/scan_mat_a4.pdf). La foto singola resta disponibile e invariata."/></button>
+    <button className="scanstart" onClick={()=>recipeInput.current?.click()}>Carica ricetta salvata<Info title="Carica ricetta" text="Riapre un modello salvato col pulsante «Ricetta»: sagoma e parametri tornano come allora, pronti da modificare."/></button>
+    <input ref={recipeInput} type="file" accept="application/json,.json" hidden onChange={e=>e.target.files?.[0]&&importRecipe(e.target.files[0])}/>
     <h2>02 · Misure e forma<Info title="Misure e forma" text="Parametri del rilevamento della sagoma. Se la foto è già stata analizzata, ogni modifica fa ripartire l'analisi da sola dopo un attimo."/></h2>
-    <div className="twocol"><label>Altezza oggetto<Info title="Altezza oggetto" text="Altezza reale dell'oggetto in mm, misurata col calibro. Serve a correggere la parallasse: la parte alta dell'oggetto in foto appare più larga del suo reale appoggio sul foglio. Con 0 nessuna correzione."/><input type="number" min="0" step="0.5" value={acq.object_height_mm} onChange={e=>patchA("object_height_mm",Math.max(0,+e.target.value||0))}/></label><label>Distanza scatto<Info title="Distanza scatto" text="Distanza approssimativa fotocamera–foglio in mm. Usata per la correzione di parallasse quando la foto non contiene dati EXIF; se l'EXIF c'è, viene calcolata da sola."/><input type="number" min="100" step="10" value={acq.distance_mm} onChange={e=>patchA("distance_mm",Math.max(100,+e.target.value||600))}/></label></div>
+    <div className="twocol"><label>Altezza oggetto<Info title="Altezza oggetto" text="Altezza totale dell'oggetto in mm, misurata col calibro. Serve a due cose. Corregge la prospettiva: in foto la parte alta dell'oggetto è più vicina alla fotocamera e appare ingrandita (l'app considera metà altezza, dove di solito l'oggetto è più largo). E propone l'Altezza Z del contenitore, perché la tasca sia abbastanza profonda. Con 0 nessuna correzione e misure un po' abbondanti."/><input type="number" min="0" step="0.5" value={acq.object_height_mm} onChange={e=>{const h=Math.max(0,+e.target.value||0);patchA("object_height_mm",h);
+      // l'altezza dell'oggetto decide anche quanto deve essere alto il contenitore
+      if(h>0){const z=Math.max(1,Math.min(20,Math.ceil((h+6)/7)));setParams(p=>({...p,height_z:z}))}}}/></label><label>Distanza scatto<Info title="Distanza scatto" text="Distanza approssimativa fotocamera–foglio in mm. Usata per la correzione di parallasse quando la foto non contiene dati EXIF; se l'EXIF c'è, viene calcolata da sola."/><input type="number" min="100" step="10" value={acq.distance_mm} onChange={e=>patchA("distance_mm",+e.target.value||0)} onBlur={()=>patchA("distance_mm",Math.max(100,acq.distance_mm||600))}/></label></div>
     <Field label="Sensibilità ombre" value={acq.shadow_sensitivity} min={0} max={1} step={.05} unit="" onChange={v=>patchA("shadow_sensitivity",v)} info="Soglia di separazione tra oggetto e foglio. Valori bassi ignorano ombre leggere e riflessi; valori alti catturano anche dettagli poco contrastati, ma rischiano di includere le ombre nella sagoma."/>
     <label className="select"><span>Forma<Info title="Forma" text="Come trattare la sagoma rilevata: «Fedele» segue il contorno reale; «Convessa» lo avvolge senza rientranze; «Rettangolo» usa il rettangolo minimo (anche con angoli raccordati); «Simmetrizzata» la rende speculare rispetto all'asse verticale."/></span><select value={acq.shape_mode} onChange={e=>patchA("shape_mode",e.target.value)}><option value="raw">Fedele</option><option value="hull">Convessa</option><option value="min-rect">Rettangolo</option><option value="rounded-rect">Rettangolo raccordato</option><option value="symmetrised">Simmetrizzata</option></select></label>
     {acq.shape_mode==="rounded-rect"&&<Field label="Raggio angoli" value={acq.corner_radius_mm} min={0} max={15} step={.5} onChange={v=>patchA("corner_radius_mm",v)} info="Raggio di raccordo degli angoli del rettangolo minimo."/>}
@@ -160,16 +246,17 @@ function App(){
     <label className="select"><span>Etichetta<Info title="Etichetta" text="Linguetta sporgente verso l'interno sul bordo frontale, per applicarci un'etichetta adesiva. A sinistra, a destra o su tutta la larghezza."/></span><select value={params.label_tab} onChange={e=>patch("label_tab",e.target.value)}><option value="none">Nessuna</option><option value="left">Sinistra</option><option value="right">Destra</option><option value="full">Tutta larghezza</option></select></label>
     <label className="select"><span>Testo inciso<Info title="Testo inciso" text="Testo inciso sulla parete frontale esterna del bin, per identificare il contenuto senza etichette."/></span><input type="text" maxLength={40} placeholder="es. VITI M3" value={params.embossed_text} onChange={e=>patch("embossed_text",e.target.value)}/></label>
     {params.embossed_text&&<Field label="Profondità testo" value={params.text_depth_mm} min={.2} max={2} step={.1} onChange={v=>patch("text_depth_mm",v)} info="Profondità dell'incisione nella parete. 0,4–0,8 mm è ben leggibile con un ugello da 0,4."/>}
-    <div className="checks"><label><input type="checkbox" checked={params.magnets} onChange={e=>patch("magnets",e.target.checked)}/>Magneti Ø6,5<Info title="Magneti Ø6,5" text="Fori Ø6,5 × 2,4 mm sotto i quattro angoli di ogni piedino, per i magneti standard Gridfinity: il bin resta ancorato alla base."/></label><label><input type="checkbox" checked={params.screws} onChange={e=>patch("screws",e.target.checked)}/>Viti M3<Info title="Viti M3" text="Fori Ø3 mm profondi 6 negli stessi punti dei magneti, per fissare il bin alla base con viti M3."/></label><label><input type="checkbox" checked={params.magnet_chamfer} disabled={!params.magnets} onChange={e=>patch("magnet_chamfer",e.target.checked)}/>Smusso magneti<Info title="Smusso magneti" text="Svasatura conica all'imbocco dei fori magnete: inserimento più facile e primo layer più pulito. Attivo solo con i magneti."/></label><label><input type="checkbox" checked={params.stacking_lip} onChange={e=>patch("stacking_lip",e.target.checked)}/>Stacking lip<Info title="Stacking lip" text="Bordo superiore sagomato col profilo Gridfinity: un altro bin appoggiato sopra si centra da solo e resta impilato. Aggiunge 4,75 mm all'altezza."/></label><label><input type="checkbox" checked={params.lite_base} onChange={e=>patch("lite_base",e.target.checked)}/>Base lite<Info title="Base lite" text="Svuota l'interno della base sotto il pavimento della tasca: meno materiale e tempo di stampa. Il pavimento resta pieno."/></label></div>
+    <div className="checks"><label><input type="checkbox" checked={params.magnets&&!params.lite_base} disabled={params.lite_base} onChange={e=>patch("magnets",e.target.checked)}/>Magneti Ø6,5<Info title="Magneti Ø6,5" text="Fori Ø6,5 × 2,4 mm sotto i quattro angoli di ogni piedino, per i magneti standard Gridfinity: il bin resta ancorato alla base."/></label><label><input type="checkbox" checked={params.screws&&!params.lite_base} disabled={params.lite_base} onChange={e=>patch("screws",e.target.checked)}/>Viti M3<Info title="Viti M3" text="Fori Ø3 mm profondi 6 negli stessi punti dei magneti, per fissare il bin alla base con viti M3."/></label><label><input type="checkbox" checked={params.magnet_chamfer} disabled={!params.magnets||params.lite_base} onChange={e=>patch("magnet_chamfer",e.target.checked)}/>Smusso magneti<Info title="Smusso magneti" text="Svasatura conica all'imbocco dei fori magnete: inserimento più facile e primo layer più pulito. Attivo solo con i magneti."/></label><label><input type="checkbox" checked={params.stacking_lip} onChange={e=>patch("stacking_lip",e.target.checked)}/>Stacking lip<Info title="Stacking lip" text="Bordo superiore sagomato col profilo Gridfinity: un altro bin appoggiato sopra si centra da solo e resta impilato. Aggiunge 4,75 mm all'altezza."/></label><label><input type="checkbox" checked={params.lite_base} onChange={e=>patch("lite_base",e.target.checked)}/>Base lite<Info title="Base lite" text="Svuota da sotto i piedini di ogni cella, lasciando pareti da 1,2 mm e un fondo pieno sotto la tasca: meno materiale e tempo di stampa. Non compatibile con magneti e viti, che cadrebbero nel vuoto."/></label></div>
    </aside>
    <article>
-    {scanning&&<ScanPanel Info={Info} onClose={()=>setScanning(false)} onOutline={useScan}/>}
+    {scanning&&<ScanPanel Info={Info} Viewer={Viewer} onClose={()=>setScanning(false)} onOutline={applyScan}/>}
     <div className="stage">
      {analysis&&!analysis.preview_png_b64?<div className="viewerwrap solo"><Viewer data={glb}/>{stale&&<span className="stale">Modello non aggiornato: non corrisponde ai parametri attuali</span>}</div>:!source?<div className="empty"><span>42</span><h1>Dal profilo reale<br/>al bin perfetto.</h1><p>Fotografa l’oggetto su un A4. Il foglio diventa il riferimento metrico.</p><p className="by">Progettato e sviluppato da Giuseppe Lupo</p></div>:analysis?<div className="split"><div>
       <div className="brushbar">
        <button className={brush.mode==="add"?"active":""} onClick={()=>setBrush(b=>({...b,mode:b.mode==="add"?"off":"add"}))}>+ Aggiungi</button>
        <button className={brush.mode==="erase"?"active":""} onClick={()=>setBrush(b=>({...b,mode:b.mode==="erase"?"off":"erase"}))}>− Cancella</button>
        <input type="range" min={1} max={20} step={1} value={brush.radius} onChange={e=>setBrush(b=>({...b,radius:+e.target.value}))}/><small>{brush.radius} mm</small>
+       <button onClick={redoCorners} title="Torna alla foto e clicca a mano i quattro angoli del foglio">Ridefinisci angoli</button>
        <Info title="Pennello di correzione" text="Corregge la maschera rilevata: «+ Aggiungi» include zone mancanti (parti chiare dell'oggetto), «− Cancella» rimuove ombre o sbavature. Regola il raggio col cursore e trascina direttamente sul disegno: contorno, misure e modello 3D si aggiornano da soli."/>
       </div>
       <div className="maskwrap" style={{cursor:brush.mode==="off"?"default":"none"}} onPointerDown={brushDown} onPointerMove={brushMove} onPointerUp={endStroke} onPointerLeave={()=>setCursor(null)}>
@@ -177,7 +264,7 @@ function App(){
        {cursor&&brush.mode!=="off"&&(()=>{const el=maskImg.current;const scale=el?el.getBoundingClientRect().width/(el.naturalHeight>=el.naturalWidth?210:297):2;return <span className="brushcursor" style={{left:cursor.x,top:cursor.y,width:brush.radius*2*scale,height:brush.radius*2*scale,borderColor:brush.mode==="add"?"#4caf7d":"#ed684b"}}/>})()}
       </div>
       <small>{brush.mode==="off"?"Contorno rilevato · scala 0,1 mm/px":"Trascina sul disegno per correggere la maschera"}</small>
-     </div><div className="viewerwrap"><Viewer data={glb}/>{stale&&<span className="stale">Modello non aggiornato: non corrisponde ai parametri attuali</span>}</div></div>:<div className="photo"><img ref={img} src={source} onClick={clickCorner}/>{corners.map((p,i)=><span key={i} style={{left:`${p[0]/(img.current?.naturalWidth||1)*100}%`,top:`${p[1]/(img.current?.naturalHeight||1)*100}%`}}>{i+1}</span>)}<small>{corners.length?"Clicca i quattro angoli del foglio":"Anteprima foto"}</small></div>}
+     </div><div className="viewerwrap"><Viewer data={glb}/>{stale&&<span className="stale">Modello non aggiornato: non corrisponde ai parametri attuali</span>}</div></div>:<div className="photo"><img ref={img} src={source} onClick={clickCorner}/>{corners.map((p,i)=><span key={i} style={{left:`${p[0]/(img.current?.naturalWidth||1)*100}%`,top:`${p[1]/(img.current?.naturalHeight||1)*100}%`}}>{i+1}</span>)}<small>{corners.length?`Angolo ${corners.length} di 4: continua a cliccare`:"Anteprima foto · se il foglio non viene trovato, clicca i suoi quattro angoli"}</small>{corners.length>0&&<button className="cornerreset" onClick={e=>{e.stopPropagation();setCorners([])}}>Annulla angoli</button>}</div>}
      {busy&&<div className="busy"><span/><b>{busy}</b></div>}
     </div>
     <footer><p className={stale?"err":""}>{message}</p><div>{job&&<><a href={`/api/download/${job}.stl`}>STL</a><a href={`/api/download/${job}.3mf`}>3MF</a><a href={`/api/download/${job}.json`}>Ricetta</a><Info title="Download" text="STL: mesh per qualsiasi slicer. 3MF: stesso modello con unità in millimetri già dichiarate. Ricetta: JSON con sagoma e parametri, per riprodurre o modificare il modello in seguito. «Rigenera» ricalcola subito il 3D."/></>}{fix&&<button onClick={()=>setParams(p=>({...p,grid_x:fix[0],grid_y:fix[1]}))}>Adatta griglia a {fix[0]} × {fix[1]}</button>}<button className="primary" disabled={!analysis||!!busy} onClick={generate}>Rigenera</button></div></footer>

@@ -111,8 +111,9 @@ export const scanApi = {
 
   /** Le miniature richiedono il token in header: <img src> non può mandarlo,
    *  quindi si scarica il blob e si usa un object URL. */
-  frameBlobUrl: async (id: string, token: string, filename: string) => {
-    const response = await fetch(`/api/scan/sessions/${id}/frames/${filename}`,
+  frameBlobUrl: async (id: string, token: string, filename: string, thumb = 0) => {
+    const response = await fetch(`/api/scan/sessions/${id}/frames/${filename}`
+                                 + (thumb ? `?thumb=${thumb}` : ""),
                                  { headers: { "X-Scan-Token": token } });
     if (!response.ok) return "";
     return URL.createObjectURL(await response.blob());
@@ -141,6 +142,33 @@ export function forgetToken(sessionId: string) {
 
 export function sessionFromQuery(): string | null {
   return new URLSearchParams(location.search).get("scan");
+}
+
+/** La mesh ricostruita in base64, per l'anteprima 3D nel pannello. */
+export async function scanGlbBase64(id: string, token: string) {
+  const response = await fetch(`/api/scan/sessions/${id}/scan.glb`,
+                               { headers: { "X-Scan-Token": token } });
+  if (!response.ok) return "";
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000)
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+
+/** Sessione del computer, per riprenderla dopo un aggiornamento della pagina o dopo
+ *  aver chiuso il pannello: prima si perdevano sessione e foto già scattate. */
+export type DesktopScan = { id: string; token: string; mobile_url: string; qr_svg: string;
+                            lan_unreachable: boolean };
+const DESKTOP_KEY = "gfscan:desktop";
+export function loadDesktopScan(): DesktopScan | null {
+  try { return JSON.parse(sessionStorage.getItem(DESKTOP_KEY) || "null"); } catch { return null; }
+}
+export function saveDesktopScan(value: DesktopScan | null) {
+  try {
+    if (value) sessionStorage.setItem(DESKTOP_KEY, JSON.stringify(value));
+    else sessionStorage.removeItem(DESKTOP_KEY);
+  } catch { /* modalità privata: si riparte da zero */ }
 }
 
 /** Scarica la mesh come file, passando dall'header di autenticazione. */

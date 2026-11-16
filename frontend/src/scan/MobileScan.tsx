@@ -106,9 +106,11 @@ export default function MobileScan() {
   const [busy, setBusy] = useState(false);
   const [lastReasons, setLastReasons] = useState<string[]>([]);
   const [ruler, setRuler] = useState("100");
+  const [rulerError, setRulerError] = useState<{message: string; hint: string} | null>(null);
   const [guide, setGuide] = useState(true);
   const [assisted, setAssisted] = useState(() => cameraCapability().mode === "live");
   const [continuous, setContinuous] = useState(true);
+  const [pauseReason, setPauseReason] = useState("");
   const [liveGuide, setLiveGuide] = useState<GuideResult | null>(null);
   const [sensorStatus, setSensorStatus] = useState<SensorStatus>("idle");
   const [sensors, setSensors] = useState<SensorReading>(emptySensors);
@@ -139,6 +141,28 @@ export default function MobileScan() {
         } else setError({message: e.message, hint: e.hint});
       });
   }, [id, token]);
+
+  // Lo schermo che si spegne a metà giro interrompe camera e invio: lo si tiene acceso
+  // finché si scatta. Il blocco cade da solo quando la scheda va in secondo piano.
+  useEffect(() => {
+    if (phase !== "cattura") return;
+    type Lock = {release: () => Promise<void>};
+    const nav = navigator as Navigator & {wakeLock?: {request: (t: "screen") => Promise<Lock>}};
+    let lock: Lock | null = null, stopped = false;
+    const acquire = () => {
+      if (document.visibilityState !== "visible" || !nav.wakeLock) return;
+      nav.wakeLock.request("screen")
+        .then(l => { if (stopped) l.release().catch(() => {}); else lock = l; })
+        .catch(() => {});
+    };
+    acquire();
+    document.addEventListener("visibilitychange", acquire);
+    return () => {
+      stopped = true;
+      document.removeEventListener("visibilitychange", acquire);
+      lock?.release().catch(() => {});
+    };
+  }, [phase]);
 
   useEffect(() => {
     if (phase !== "cattura" || !assisted || capability.mode !== "live") return;
@@ -258,15 +282,22 @@ export default function MobileScan() {
 
   async function confirmRuler() {
     if (!token) return;
+    const measured = parseFloat(ruler.replace(",", "."));
+    if (!Number.isFinite(measured) || measured <= 0) {
+      setRulerError({message: "Scrivi la lunghezza in millimetri.", hint: "Per esempio 100 o 99,5."});
+      return;
+    }
     setBusy(true);
     try {
-      await scanApi.setMatScale(id, token, parseFloat(ruler.replace(",", ".")));
+      await scanApi.setMatScale(id, token, measured);
       setPhase("cattura");
       setMessage("Appoggia l’oggetto al centro e cammina lentamente: la scansione parte da sola.");
-      setError(null);
+      setRulerError(null);
     } catch (e) {
+      // Errore mostrato nella scheda, non a tutto schermo: un refuso nel numero
+      // lasciava una pagina senza via d'uscita se non riscansionare il QR.
       const err = e as ScanApiError;
-      setError({message: err.message, hint: err.hint});
+      setRulerError({message: err.message, hint: err.hint});
     } finally { setBusy(false); }
   }
 
@@ -289,15 +320,24 @@ export default function MobileScan() {
       setLiveGuide(null);
       wasGuideReady.current = false;
       if (result.accepted && navigator.vibrate) navigator.vibrate(40);
-      const acceptedCount = result.session.frames.filter(f => f.state === "accepted").length;
-      const complete = acceptedCount >= 16
-        || (acceptedCount >= 10 && result.session.coverage.coverage_score >= 0.8);
-      const nearlyFull = result.session.frames.length >= result.session.limits.max_frames - 1;
+      const acceptedFrames = result.session.frames.filter(f => f.state === "accepted");
+      const acceptedCount = acceptedFrames.length;
+      // senza almeno tre viste basse l'altezza esce sovrastimata di decine di mm:
+      // prima la scansione si fermava da sola dicendo «copertura sufficiente» lo stesso
+      const lowViews = acceptedFrames.filter(f => f.pose && f.pose.elevation_deg < 22).length;
+      const complete = lowViews >= 3 && (acceptedCount >= 16
+        || (acceptedCount >= 10 && result.session.coverage.coverage_score >= 0.8));
+      // solo le foto valide: quelle scartate il server le elimina da solo per fare posto
+      const nearlyFull = acceptedCount >= result.session.limits.max_frames - 1;
       if (captureMode === "continuous" && (complete || nearlyFull)) {
         setContinuous(false);
-        setMessage(complete
-          ? "Copertura sufficiente: scansione continua in pausa. Puoi ricostruire dal computer."
-          : "Limite di foto quasi raggiunto: controlla la copertura dal computer.");
+        const why = complete
+          ? "Copertura sufficiente: ora premi «Ricostruisci» sul computer."
+          : lowViews < 3
+            ? "Limite di foto quasi raggiunto e mancano viste basse: dal computer escludi "
+              + "qualche foto dall'alto, poi riprendi col telefono quasi a filo del tavolo."
+            : "Limite di foto quasi raggiunto: ora premi «Ricostruisci» sul computer.";
+        setPauseReason(why); setMessage(why);
         if (navigator.vibrate) navigator.vibrate([60, 50, 120]);
       }
     } catch (e) {
@@ -415,7 +455,8 @@ export default function MobileScan() {
             ? poseElevationDelta > 0 ? "up" : "down"
             : "quality";
   const overlayContent = {
-    paused: {symbol: "Ⅱ", label: "Scansione in pausa"},
+    // il motivo della pausa va dove si sta guardando, cioè sulla fotocamera
+    paused: {symbol: "Ⅱ", label: pauseReason || "Scansione in pausa"},
     ready: {symbol: "✓", label: continuous ? "Fotogramma acquisito" : "Pronto: resta fermo"},
     steady: {symbol: "◎", label: "Rallenta e tieni fermo"},
     frame: {symbol: "⌗", label: "Inquadra tutto il tappetino"},
@@ -458,8 +499,9 @@ export default function MobileScan() {
           <label className="mfield">
             Lunghezza misurata
             <span><input inputMode="decimal" value={ruler} aria-label="Lunghezza misurata in mm"
-                         onChange={e => setRuler(e.target.value)}/> mm</span>
+                         onChange={e => { setRuler(e.target.value); setRulerError(null); }}/> mm</span>
           </label>
+          {rulerError && <p className="mwarn" role="alert">{rulerError.message} {rulerError.hint}</p>}
           <button className="mbtn" disabled={busy} onClick={confirmRuler}>Continua</button>
         </div>
       )}
@@ -476,7 +518,7 @@ export default function MobileScan() {
                 <li><strong>Oggetto al centro</strong> del tappetino, dentro il
                   rettangolo tratteggiato. Non spostarlo più fino alla fine.</li>
                 <li><strong>Tutto il foglio nell'inquadratura</strong>, marker compresi:
-                  ne serve almeno uno intero, ma due o più rendono la misura più stabile.</li>
+                  ne servono almeno due interi, con uno solo la posizione è ambigua.</li>
                 <li>Premi <strong>Riprendi scansione continua</strong>, poi
                   <strong> cammina lentamente</strong> attorno all’oggetto. Non fermarti
                   per scattare: l’app sceglie da sola gli istanti migliori.</li>
@@ -521,7 +563,7 @@ export default function MobileScan() {
                 <button className={`mbtn msweep ${continuous ? "active" : ""}`}
                         disabled={busy}
                         onClick={() => {
-                          setContinuous(value => !value);
+                          setContinuous(value => !value); setPauseReason("");
                           setMessage(continuous
                             ? "Scansione continua in pausa."
                             : "Cammina lentamente attorno all’oggetto: le foto vengono scelte da sole.");
@@ -610,7 +652,7 @@ export default function MobileScan() {
 
           <p className="mcap">{capability.why}</p>
 
-          {accepted.length >= 8 && (
+          {accepted.length >= 8 && lowDone && (
             <p className="mdone">Puoi fermarti: prosegui dal computer per la ricostruzione.
                Ogni foto in più stringe la misura.</p>
           )}

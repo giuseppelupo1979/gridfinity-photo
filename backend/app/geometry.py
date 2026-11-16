@@ -7,6 +7,8 @@ from shapely import affinity
 from trimesh.creation import cylinder, extrude_polygon
 
 PITCH, CLEAR, R_OUT, SEG = 42.0, .25, 4.0, 16
+MIN_WALL = .8        # due perimetri con ugello da 0,4: sotto, la parete non regge
+LITE_WALL = 1.2      # parete dei piedini svuotati nella base lite
 
 
 def rrect(w, h, r, n=SEG):
@@ -92,7 +94,17 @@ def boolean(op, meshes):
 
 
 def normalize_outline(points, clearance):
-    p=Polygon(points).buffer(0).buffer(clearance,join_style="round")
+    """Sagoma pulita, allargata del gioco e centrata. Una sagoma vuota o a punti
+    allineati va rifiutata qui con un messaggio chiaro: più avanti diventava un
+    errore interno di GEOS (500) senza spiegazioni."""
+    try:
+        p=Polygon(points).buffer(0)
+    except (ValueError,TypeError) as exc:
+        raise ValueError("Sagoma non valida: servono almeno tre punti.") from exc
+    if p.is_empty or p.area<1:
+        raise ValueError("Sagoma non valida: area nulla o punti allineati.")
+    p=p.buffer(clearance,join_style="round")
+    if p.geom_type!="Polygon": p=max(p.geoms,key=lambda g:g.area)
     c=p.centroid; return affinity.translate(p,-c.x,-c.y)
 
 
@@ -118,7 +130,12 @@ def minimum_grid(poly,count=1,spacing=4,layout="auto"):
 
 def build_mesh(outline, p):
     pocket=normalize_outline(outline,p.clearance_mm)
-    needx,needy=minimum_grid(pocket,p.cavity_count,layout=p.cavity_layout)
+    # L'apertura superiore allarga la tasca per tutta la profondità: è a tutti gli
+    # effetti parte della tasca, e va contata sia nella griglia minima sia nella
+    # distanza fra le cavità. Prima veniva ignorata e con 5 mm le pareti sparivano.
+    outer_pocket=pocket.buffer(p.top_extra_mm,join_style="round") if p.top_extra_mm else pocket
+    warnings=[]
+    needx,needy=minimum_grid(outer_pocket,p.cavity_count,layout=p.cavity_layout)
     if p.grid_x<needx or p.grid_y<needy:
         raise GridTooSmall(needx,needy)
     outw=p.grid_x*PITCH-.5; outd=p.grid_y*PITCH-.5; h=p.height_z*7
@@ -129,14 +146,27 @@ def build_mesh(outline, p):
     body=prism(Polygon(rrect(outw,outd,R_OUT)),4.75,h)
     solid=boolean("union",feet+[body])
     if p.lite_base:
-        inner=Polygon(rrect(outw-3.2,outd-3.2,max(.8,R_OUT-1.6)))
-        solid=boolean("difference",[solid,prism(inner,4.75,max(4.76,floor-1.6))])
+        # Piedini svuotati da sotto, uno per cella, con pareti da LITE_WALL e un solaio
+        # di 1,2 mm sotto la tasca. La versione precedente scavava una camera chiusa
+        # dentro il corpo: col pavimento minimo non toglieva nulla, con un pavimento
+        # alto lasciava un soffitto a ponte di 12 cm senza appoggi.
+        ceiling=max(4.75,floor-1.2)
+        cell=Polygon(rrect(35.6-2*LITE_WALL,35.6-2*LITE_WALL,.6))
+        solid=boolean("difference",[solid]+[prism(affinity.translate(cell,cx,cy),-.1,ceiling) for cx,cy in centers])
     cols,rows=cavity_grid(p.cavity_count,p.cavity_layout)
-    bw=pocket.bounds[2]-pocket.bounds[0]; bd=pocket.bounds[3]-pocket.bounds[1]
+    bw=outer_pocket.bounds[2]-outer_pocket.bounds[0]; bd=outer_pocket.bounds[3]-outer_pocket.bounds[1]
     placements=[]
     for i in range(p.cavity_count):
         col=i%cols; row=i//cols
         placements.append(((col-(cols-1)/2)*(bw+4),(row-(rows-1)/2)*(bd+4)))
+    # Lo smusso mangia la parete in cima: va limitato a quanto la parete permette,
+    # lasciando almeno MIN_WALL, o il bordo si apre (successo con 4 mm su un 1×1).
+    outer=Polygon(rrect(outw,outd,R_OUT))
+    wall=min(outer.exterior.distance(affinity.translate(outer_pocket,x,y)) for x,y in placements)
+    if p.cavity_count>1: wall=min(wall,2.0)          # metà del divisorio da 4 mm
+    chamfer=min(p.rim_chamfer_mm,p.top_extra_mm+max(0.,wall-MIN_WALL))
+    if chamfer<p.rim_chamfer_mm-.05:
+        warnings.append(f"Smusso bordo ridotto a {chamfer:.1f} mm: di più avrebbe forato la parete.")
     top=h+2
     scallops=[]
     for x,y in placements:
@@ -144,9 +174,9 @@ def build_mesh(outline, p):
         if p.top_extra_mm:
             solid=boolean("difference",[solid,prism(cut.buffer(p.top_extra_mm),floor,top)])
         solid=boolean("difference",[solid,prism(cut,floor,top)])
-        if p.rim_chamfer_mm:
-            enlarged=cut.buffer(p.rim_chamfer_mm)
-            solid=boolean("difference",[solid,prism(enlarged,h-p.rim_chamfer_mm,top)])
+        if chamfer>.05:
+            enlarged=cut.buffer(chamfer)
+            solid=boolean("difference",[solid,prism(enlarged,h-chamfer,top)])
         if p.rest_pads!="none" and p.pad_height_mm:
             pad_top=min(h-.2,floor+p.pad_height_mm)
             minx,miny,maxx,maxy=cut.bounds
@@ -172,18 +202,27 @@ def build_mesh(outline, p):
             if p.finger_scallops in ("short","both"):
                 length=min(p.scallop_width_mm,maxy-miny)
                 scallops+=[wall_scoop(p.scallop_radius_mm,length,"y",(xx,(miny+maxy)/2,axis_z)) for xx in (minx,maxx)]
-    if p.magnets or p.screws:
+    # nella base lite i fori cadrebbero nel vuoto dei piedini: non hanno senso
+    magnets=p.magnets and not p.lite_base; screws=p.screws and not p.lite_base
+    if p.lite_base and (p.magnets or p.screws):
+        warnings.append("Base lite: magneti e viti non applicabili, i piedini sono vuoti.")
+    if magnets or screws:
+        # le viti M3 standard sono profonde 6 mm, ma col pavimento minimo (5,95)
+        # bucavano il fondo della tasca: si lascia almeno 1 mm sotto la tasca
+        screw_top=min(6.,floor-1.)
         holes=[]
         for cx,cy in centers:
             for sx in (-1,1):
                 for sy in (-1,1):
-                    if p.magnets:
+                    if magnets:
                         holes.append(cyl(3.25,-.1,2.4,cx+sx*13,cy+sy*13))
                         if p.magnet_chamfer: holes.append(frustum(3.85,3.25,-.1,.6,cx+sx*13,cy+sy*13))
-                    if p.screws: holes.append(cyl(1.5,-.1,6,cx+sx*13,cy+sy*13))
+                    if screws: holes.append(cyl(1.5,-.1,screw_top,cx+sx*13,cy+sy*13))
         solid=boolean("difference",[solid,boolean("union",holes)])
     if p.through_hole_mm:
-        solid=boolean("difference",[solid,cyl(p.through_hole_mm/2,-.1,floor+.1,0,0)])
+        # uno per cavità: un foro solo al centro del bin, con più cavità, finiva
+        # sotto il divisorio e non serviva a nessuna
+        solid=boolean("difference",[solid]+[cyl(p.through_hole_mm/2,-.1,floor+.1,x,y) for x,y in placements])
     if p.stacking_lip:
         # anello con profilo speculare al piede (+0,5 mm di gioco) così il bin sopra si centra davvero
         ring=prism(Polygon(rrect(outw,outd,R_OUT)),h,h+4.75)
@@ -212,13 +251,12 @@ def build_mesh(outline, p):
             solid=boolean("difference",[solid,txt])
     solid.merge_vertices()
     if not solid.is_watertight: raise ValueError("La geometria generata non è chiusa (watertight).")
-    return solid,{"bbox":[round(x,3) for x in solid.extents],"volume_cm3":round(solid.volume/1000,2),
+    # rete di sicurezza: un bin più basso del previsto ha perso le pareti per strada
+    if solid.bounds[1][2]<h-.01:
+        raise ValueError("Le pareti del bin risultano interrotte.")
+    return solid,{"bbox":[round(float(x),3) for x in solid.extents],"volume_cm3":round(solid.volume/1000,2),
                   "watertight":True,"grid":[p.grid_x,p.grid_y,p.height_z],"minimum_grid":[needx,needy],
-                  "magnet_holes":4*len(centers) if p.magnets else 0}
-
-
-def _dims(poly):
-    minx,miny,maxx,maxy=poly.bounds; return maxx-minx,maxy-miny
+                  "magnet_holes":4*len(centers) if magnets else 0,"warnings":warnings}
 
 
 def export_3mf(mesh,path):

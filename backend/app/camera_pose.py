@@ -162,11 +162,6 @@ def spherical_from_position(pos: np.ndarray):
     return azimuth, elevation, float(np.linalg.norm(pos))
 
 
-def projection_matrix(rvec, tvec, K, dist=None):
-    R, _ = cv2.Rodrigues(np.asarray(rvec, np.float64))
-    return np.asarray(K, np.float64) @ np.hstack([R, np.asarray(tvec, np.float64).reshape(3, 1)])
-
-
 def project_points_mm(points_mm: np.ndarray, rvec, tvec, K, dist=None):
     """Proietta punti in mm del tappetino su pixel immagine. Vettorializzato: il
     carving ne proietta milioni."""

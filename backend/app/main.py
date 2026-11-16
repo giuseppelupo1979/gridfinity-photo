@@ -9,21 +9,28 @@ from pydantic import ValidationError
 from shapely.geometry import Polygon
 from starlette.concurrency import run_in_threadpool
 from .models import AnalyzeOptions, GenerateRequest, RefineRequest, RecipeImport
-from .image_pipeline import ANALYSES, DetectionError, analyze_bytes, outline_from_mask, preview
+from .image_pipeline import (ANALYSES, DetectionError, analyze_bytes, apply_mask_edits,
+                             outline_from_mask, preview)
 from .geometry import GridTooSmall, build_mesh, export_3mf, glb_b64
 from . import scan_api
 from .scan_sessions import ScanStore
-import cv2
 
 ROOT = Path(__file__).resolve().parents[2]
-JOBS = ROOT / "jobs"
-JOBS.mkdir(exist_ok=True)
+# configurabile: i test puntano altrove, così non toccano mai i file veri
+JOBS = Path(os.environ.get("GF_JOBS_DIR") or ROOT / "jobs")
+JOBS.mkdir(parents=True, exist_ok=True)
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 log = logging.getLogger("uvicorn.error")
 
 
 @asynccontextmanager
 async def lifespan(_app):
     import asyncio
+    # Pulizia all'avvio del server, non all'import del modulo: importare l'app (per
+    # esempio lanciando i test) cancellava i file dell'utente più vecchi di 24 h.
+    clean_jobs()
+    scan_api.STORE.cleanup()
+    scan_api.STORE.recover_interrupted()
     task = asyncio.get_running_loop().create_task(_periodic_cleanup())
     try:
         yield
@@ -31,7 +38,17 @@ async def lifespan(_app):
         task.cancel()
 
 
-app = FastAPI(title="Gridfinity Photo Generator", version="1.3.0", lifespan=lifespan)
+app = FastAPI(title="Gridfinity Photo Generator", version="1.4.0", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def security_headers(request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    # l'indirizzo della scansione non deve finire nei Referer verso altri siti
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    return response
 
 
 def clean_jobs(max_age_s=86400):
@@ -41,12 +58,9 @@ def clean_jobs(max_age_s=86400):
             f.unlink(missing_ok=True)
 
 
-clean_jobs()
-
 # le sessioni di scansione stanno su disco sotto jobs/, che sul VPS è un volume
 # persistente: sopravvivono a un riavvio e vengono ripulite dopo 24 h
 scan_api.STORE = ScanStore(JOBS / "scans")
-scan_api.STORE.cleanup()
 app.include_router(scan_api.router)
 
 CLEANUP_EVERY_S = 3600
@@ -84,6 +98,9 @@ async def unexpected(_, exc):
 
 @app.post("/api/analyze")
 async def analyze(image: UploadFile = File(...), options: str = Form("{}")):
+    if image.size and image.size > MAX_UPLOAD_BYTES:
+        return error(413, "image_too_large", "Foto troppo grande.",
+                     f"Il limite è {MAX_UPLOAD_BYTES // 1024 // 1024} MB.")
     try:
         opts = AnalyzeOptions.model_validate_json(options)
         data = await image.read()
@@ -106,15 +123,22 @@ async def refine(req: RefineRequest):
     state = ANALYSES.get(req.analysis_id)
     if not state:
         return error(404, "analysis_expired", "Analisi non trovata.", "Ricarica la foto.")
-    for edit in req.edits:
-        # coordinate del pennello in spazio immagine rettificata (y verso il basso), non in spazio modello
-        center = (round(edit.x_mm / .1), round(edit.y_mm / .1))
-        cv2.circle(state.mask, center, round(edit.radius_mm / .1), 255 if edit.mode == "add" else 0, -1)
-    o = state.options
-    outline = outline_from_mask(state.mask, req.simplify_mm, o.shape_mode, o.smooth, state.parallax, o.corner_radius_mm)
+    # coordinate del pennello in spazio immagine rettificata (y verso il basso), non in spazio modello
+    mask = apply_mask_edits(state.mask, req.edits)
+    shape = {k: v for k, v in (("shape_mode", req.shape_mode), ("smooth", req.smooth),
+                               ("corner_radius_mm", req.corner_radius_mm)) if v is not None}
+    o = state.options.model_copy(update=shape)
+    try:
+        outline = outline_from_mask(mask, req.simplify_mm, o.shape_mode, o.smooth, state.parallax, o.corner_radius_mm)
+    except DetectionError:
+        # la correzione ha svuotato la maschera: si rifiuta e lo stato resta quello buono
+        return error(422, "mask_empty", "La correzione ha cancellato tutto l'oggetto.",
+                     "Usa «+ Aggiungi» o un pennello più piccolo.")
+    state.mask = mask
+    state.options = o.model_copy(update={"mask_edits": [*o.mask_edits, *req.edits]})
     poly = Polygon(outline); minx, miny, maxx, maxy = poly.bounds
     return {"outline_mm": outline,
-            "preview_png_b64": preview(state.rectified, state.mask, outline),
+            "preview_png_b64": preview(state.rectified, mask, outline),
             "bbox_mm": [round(maxx - minx, 2), round(maxy - miny, 2)], "area_mm2": round(poly.area, 2)}
 
 

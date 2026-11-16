@@ -1,14 +1,16 @@
 import React, {useCallback, useEffect, useRef, useState} from "react";
-import {ScanApiError, Session, downloadScan, scanApi} from "./api";
+import {ScanApiError, Session, downloadScan, loadDesktopScan, saveDesktopScan, scanApi,
+        scanGlbBase64} from "./api";
 import {SECTORS} from "./coverage";
 
 type Props = {
   onOutline: (outline: number[][], heightMm: number) => void;
   onClose: () => void;
   Info: React.ComponentType<{title: string; text: string}>;
+  Viewer: React.ComponentType<{data?: string}>;
 };
 
-export default function ScanPanel({onOutline, onClose, Info}: Props) {
+export default function ScanPanel({onOutline, onClose, Info, Viewer}: Props) {
   const [session, setSession] = useState<Session | null>(null);
   const [token, setToken] = useState("");
   const [mobileUrl, setMobileUrl] = useState("");
@@ -17,19 +19,32 @@ export default function ScanPanel({onOutline, onClose, Info}: Props) {
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const [message, setMessage] = useState("Creazione sessione…");
   const [copied, setCopied] = useState(false);
+  const [preview, setPreview] = useState("");
   const alive = useRef(true);
   const thumbsRef = useRef<Record<string, string>>({});
 
   useEffect(() => {
     alive.current = true;
-    scanApi.create()
-      .then(({session, token, mobile_url, qr_svg, lan_unreachable}) => {
+    const show = (s: Session, saved: {token: string; mobile_url: string; qr_svg: string;
+                                      lan_unreachable: boolean}) => {
+      setSession(s); setToken(saved.token); setMobileUrl(saved.mobile_url); setQr(saved.qr_svg);
+      setUnreachable(!!saved.lan_unreachable);
+    };
+    const fresh = () => scanApi.create()
+      .then(created => {
         if (!alive.current) return;
-        setSession(session); setToken(token); setMobileUrl(mobile_url); setQr(qr_svg);
-        setUnreachable(!!lan_unreachable);
+        saveDesktopScan({id: created.session.id, token: created.token,
+                         mobile_url: created.mobile_url, qr_svg: created.qr_svg,
+                         lan_unreachable: created.lan_unreachable});
+        show(created.session, created);
         setMessage("Inquadra il QR col telefono per iniziare.");
       })
       .catch((e: ScanApiError) => setMessage(`${e.message} ${e.hint}`));
+    const saved = loadDesktopScan();
+    if (!saved) { fresh(); }
+    else scanApi.get(saved.id, saved.token)
+      .then(s => { if (alive.current) { show(s, saved); setMessage("Scansione ripresa."); } })
+      .catch(() => { saveDesktopScan(null); fresh(); });   // scaduta o cancellata
     return () => { alive.current = false; };
   }, []);
 
@@ -65,7 +80,7 @@ export default function ScanPanel({onOutline, onClose, Info}: Props) {
     const missing = session.frames.filter(f => !thumbs[f.filename]);
     if (missing.length === 0) return;
     Promise.all(missing.map(async f =>
-      [f.filename, await scanApi.frameBlobUrl(session.id, token, f.filename)] as const))
+      [f.filename, await scanApi.frameBlobUrl(session.id, token, f.filename, 240)] as const))
       .then(pairs => { if (!cancelled) setThumbs(prev => ({...prev, ...Object.fromEntries(pairs)})); });
     return () => { cancelled = true; };
   }, [session?.frames.length, token]);
@@ -77,14 +92,26 @@ export default function ScanPanel({onOutline, onClose, Info}: Props) {
 
   async function toggleFrame(frameId: string, state: string) {
     if (!session || !token) return;
-    await scanApi.patchFrame(session.id, token, frameId,
-                             {state: state === "excluded" ? "accepted" : "excluded"});
-    setSession(await scanApi.get(session.id, token));
+    try {
+      await scanApi.patchFrame(session.id, token, frameId,
+                               {state: state === "excluded" ? "accepted" : "excluded"});
+      setSession(await scanApi.get(session.id, token));
+    } catch (e) {
+      const err = e as ScanApiError;
+      setMessage(`${err.message} ${err.hint}`);
+    }
   }
 
   async function discard() {
     if (session && token) { try { await scanApi.remove(session.id, token); } catch {} }
+    saveDesktopScan(null);
     onClose();
+  }
+
+  function download(extension: "stl" | "glb") {
+    if (!session) return;
+    downloadScan(session.id, token, extension)
+      .catch((e: ScanApiError) => setMessage(`${e.message} Riprova.`));
   }
 
   const accepted = session?.frames.filter(f => f.state === "accepted") ?? [];
@@ -93,6 +120,13 @@ export default function ScanPanel({onOutline, onClose, Info}: Props) {
   // lo stato viene dalla sessione, non da una variabile locale: se la risposta del
   // POST si perde, il pannello continua comunque a seguire il lavoro reale
   const busy = reconstruction?.status === "running";
+  const resultKey = ready ? `${session?.id}:${reconstruction?.bbox_mm?.join(",")}:${reconstruction?.volume_cm3}` : "";
+  useEffect(() => {
+    if (!resultKey || !session) { setPreview(""); return; }
+    let cancelled = false;
+    scanGlbBase64(session.id, token).then(data => { if (!cancelled) setPreview(data); });
+    return () => { cancelled = true; };
+  }, [resultKey]);
   const phaseLabels: Record<string, string> = {
     avvio: "avvio", calibrazione: "calibrazione della fotocamera",
     segmentazione: "ritaglio dell'oggetto nelle foto",
@@ -130,6 +164,10 @@ export default function ScanPanel({onOutline, onClose, Info}: Props) {
             + "Va stampato a grandezza reale: nelle opzioni di stampa scegli «Dimensioni "
             + "effettive» o «100%», mai «adatta alla pagina». Il telefono ti chiederà poi "
             + "di misurare col righello il segmento da 100 mm stampato sul foglio."}/>
+          <button className="scanclose" onClick={onClose}
+                  title="Nasconde il pannello: la scansione resta e si riprende riaprendolo">
+            Chiudi
+          </button>
           <button className="scanclose" onClick={discard}
                   title="Chiude la scansione ed elimina subito le foto caricate"
                   aria-label="Annulla la scansione ed elimina le foto">
@@ -151,6 +189,12 @@ export default function ScanPanel({onOutline, onClose, Info}: Props) {
           <p className={session?.paired ? "scanok" : "scanwait"}>
             {session?.paired ? "Telefono collegato" : "In attesa del telefono…"}
           </p>
+          {mobileUrl.startsWith("http:") && (
+            <p className="scanlan">Pagina senza HTTPS: il telefono potrà scattare solo una foto
+              per volta. Per la scansione continua avvia il server così e apri l'indirizzo
+              https://, accettando l'avviso sul certificato:
+              <code>GF_HTTPS=1 ./run.sh</code></p>
+          )}
           {unreachable && (
             <p className="scanlan">Il telefono non riesce a raggiungere questo indirizzo: il
               server è in ascolto solo sul computer. Riavvialo così, poi riapri questa
@@ -182,6 +226,7 @@ export default function ScanPanel({onOutline, onClose, Info}: Props) {
                    <dd>{Math.round((reconstruction.confidence_score ?? 0) * 100)}%</dd></div>
             </dl>
           )}
+          {preview && <div className="scanviewer"><Viewer data={preview}/></div>}
           {reconstruction?.warnings?.length ? (
             <ul className="scanwarn">
               {reconstruction.warnings.map((w, i) => <li key={i}>{w}</li>)}
@@ -217,8 +262,8 @@ export default function ScanPanel({onOutline, onClose, Info}: Props) {
         </p>
         <div>
           {ready && <>
-            <button onClick={() => downloadScan(session!.id, token, "stl")}>STL scansione</button>
-            <button onClick={() => downloadScan(session!.id, token, "glb")}>GLB</button>
+            <button onClick={() => download("stl")}>STL scansione</button>
+            <button onClick={() => download("glb")}>GLB</button>
           </>}
           <button className="primary" disabled={busy || accepted.length < 2}
                   onClick={reconstruct}>
@@ -226,8 +271,9 @@ export default function ScanPanel({onOutline, onClose, Info}: Props) {
           </button>
           {ready && reconstruction?.footprint_mm && (
             <button className="primary"
-                    onClick={() => onOutline(reconstruction.footprint_mm!,
-                                             reconstruction.height_mm ?? 0)}>
+                    onClick={() => { saveDesktopScan(null);
+                                     onOutline(reconstruction.footprint_mm!,
+                                               reconstruction.height_mm ?? 0); }}>
               Usa per il bin
             </button>
           )}

@@ -44,7 +44,8 @@ def test_known_rectangle(perspective,tolerance):
 def test_parallax_factor():
     data,corners=synthetic(False)
     result=analyze_bytes(data,AnalyzeOptions(corners=corners,distance_mm=600,object_height_mm=30))
-    assert result["parallax_scale"] == pytest.approx((600-30)/600)
+    # la prospettiva si corregge a metà altezza: lì di solito l'oggetto è più largo
+    assert result["parallax_scale"] == pytest.approx((600-15)/600)
 
 
 def test_outline_not_mirrored():

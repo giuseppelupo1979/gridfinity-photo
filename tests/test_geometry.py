@@ -30,7 +30,8 @@ def test_lite_base_keeps_pocket_floor():
     m,_=build_mesh(OUTLINE,BinParams(grid_x=3,grid_y=2,height_z=4,magnets=False,lite_base=True,floor_z_mm=10))
     assert m.is_watertight
     assert material_at(m,0,0,9.5)           # pavimento tasca conservato
-    assert not material_at(m,0,0,6.0)       # svuotamento lite sotto il pavimento
+    assert not material_at(m,42,21,6.0)     # piedino svuotato sotto il pavimento
+    assert not material_at(m,42,21,.5)      # ...e aperto da sotto, niente camere chiuse
 
 
 def test_label_tab_stays_in_footprint():

@@ -13,10 +13,10 @@
 span.info{position:relative;display:inline-flex;vertical-align:middle;margin-left:5px}
 span.infoi{width:15px;height:15px;border-radius:50%;border:1px solid #aaa69d;background:#fff;color:#687175;font-size:10px;font-weight:700;font-style:italic;font-family:Georgia,serif;line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:help;user-select:none;flex:none}
 span.infoi:hover,span.infoi:focus-visible{border-color:#ed684b;color:#ed684b;outline:none}
-span.infopop{position:absolute;top:20px;left:-8px;z-index:40;width:238px;background:#172126;color:#f2efe9;border-radius:10px;padding:10px 12px;font-size:11px;font-weight:400;line-height:1.5;letter-spacing:normal;text-transform:none;box-shadow:0 10px 28px #0005;display:block;cursor:default;white-space:normal;justify-content:normal;text-align:left}
+span.infopop{position:fixed;z-index:1000;width:238px;overflow:auto;background:#172126;color:#f2efe9;border-radius:10px;padding:10px 12px;font-size:11px;font-weight:400;line-height:1.5;letter-spacing:normal;text-transform:none;box-shadow:0 10px 28px #0005;display:block;cursor:default;white-space:normal;justify-content:normal;text-align:left}
 span.infopop b{display:block;color:#f2916f;font-size:11px;margin-bottom:4px}
-span.infopop.r{left:auto;right:-8px}
-span.infopop.up{top:auto;bottom:20px}
+span
+span
 .field>span>span:first-child{display:inline-flex;align-items:center}
 .checks label{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
 .select>span{display:inline-flex;align-items:center}
@@ -170,3 +170,6 @@ header .credit strong{color:#172126;font-weight:700}
 .msensors p strong{font-size:10px}
 .scanbar{display:block;height:5px;margin-top:6px;background:#e2ddd4;border-radius:99px;overflow:hidden;max-width:280px}
 .scanbar>span{display:block;height:100%;background:#ed684b;border-radius:99px;transition:width .4s ease}
+.cornerreset{position:absolute;top:10px;left:10px;border:0;border-radius:8px;background:#fff;padding:8px 12px;font-weight:700;cursor:pointer}
+.scanviewer{height:280px;border-radius:12px;overflow:hidden;margin-top:12px}.scanviewer .viewer{min-height:0;height:100%}
+.brushbar{flex-wrap:wrap}

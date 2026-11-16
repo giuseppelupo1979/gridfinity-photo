@@ -80,12 +80,12 @@ def test_one_bad_silhouette_does_not_destroy_the_object(spec):
     """Una maschera sporca capita: con la tolleranza di una vista l'oggetto resta."""
     frames = frames_for(box_mesh(80, 40, 30))
     frames[3]["silhouette"] = np.zeros_like(frames[3]["silhouette"])   # tutta fondo
-    with pytest.raises(HullError) as exc:                  # meglio un errore che una mesh vuota
-        reconstruct(frames, spec, max_outlier_views=0)
-    assert exc.value.code == "empty_hull" and exc.value.hint
-    tolerant = reconstruct(frames, spec, max_outlier_views=1)
-    assert tolerant.bbox_mm[0] >= 78 and tolerant.bbox_mm[2] >= 28, \
-        "tollerando una vista outlier l'oggetto deve sopravvivere"
+    # la vista che contraddice tutte le altre viene riconosciuta ed esclusa da sola,
+    # anche senza tolleranza: prima ne usciva un volume vuoto
+    strict = reconstruct(frames, spec, max_outlier_views=0)
+    assert len(strict.dropped_views) == 1
+    assert strict.bbox_mm[0] >= 78 and strict.bbox_mm[2] >= 28, \
+        "esclusa la vista sbagliata l'oggetto deve sopravvivere"
 
 
 def test_uncertain_pixels_do_not_carve(spec):

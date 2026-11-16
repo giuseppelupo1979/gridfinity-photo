@@ -6,7 +6,7 @@ che resta invariato.
 from typing import Literal
 from pydantic import BaseModel, Field
 
-MatMode = Literal["aruco", "a4_simple"]
+MatMode = Literal["aruco"]
 SessionState = Literal["created", "paired", "capturing", "reconstructing", "ready", "cancelled"]
 FrameState = Literal["accepted", "rejected", "excluded"]
 
@@ -23,6 +23,9 @@ class ScanLimits(BaseModel):
     min_short_side_px: int = 700
     session_ttl_s: int = 1800          # 30 min di inattività
     data_ttl_s: int = 86400            # cancellazione dati dopo 24 h
+    # la creazione di una sessione non richiede password (sul VPS /api/scan/* è
+    # esente dalla Basic Auth): senza tetto chiunque potrebbe riempire il disco
+    max_active_sessions: int = 30
 
 
 class ScanSessionCreate(BaseModel):

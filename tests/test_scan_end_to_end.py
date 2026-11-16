@@ -96,6 +96,8 @@ def test_full_capture_and_reconstruction(client):
     assert any("rientranze" in w for w in reconstruction["warnings"]), \
         "va detto che le cavità nascoste non si vedono"
     assert len(reconstruction["footprint_mm"]) >= 4
+    # la calibrazione affinata va salvata: prima restavano gli errori provvisori (6-12 px)
+    assert max(f["pose"]["reprojection_error_px"] for f in final["frames"] if f["pose"]) < 4
 
     for extension, magic in (("glb", b"glTF"), ("stl", None)):
         download = client.get(f"/api/scan/sessions/{sid}/scan.{extension}",

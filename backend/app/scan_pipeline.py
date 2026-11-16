@@ -37,7 +37,10 @@ def measure_quality(image_bgr, limits):
     """Nitidezza ed esposizione su una copia ridotta: la piena risoluzione serve
     solo alla segmentazione finale."""
     h, w = image_bgr.shape[:2]
-    scale = 640 / max(1, min(h, w))
+    # Stessa scala per anteprima della guida (lato corto ~540) e foto vera (1440): la
+    # nitidezza misurata dipende dalla scala, e con scale diverse la guida approvava
+    # uno scatto che poi veniva scartato come mosso (4 su 20 in una scansione reale).
+    scale = 480 / max(1, min(h, w))
     small = cv2.resize(image_bgr, None, fx=min(1.0, scale), fy=min(1.0, scale)) \
         if scale < 1 else image_bgr
     grey = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
@@ -78,15 +81,26 @@ def intrinsics_from_exif(width, height, focal_35mm):
                             source="exif", reduced_accuracy=False)
 
 
-def intrinsics_for(session, image_shape, views, focal_35mm=None):
-    """Intrinseci di sessione, in ordine di affidabilità: EXIF, poi calibrazione
-    dalle viste planari, infine un campo visivo tipico dichiarando la minore
-    precisione."""
+def frame_intrinsics(session, meta, width, height):
+    """Intrinseci giusti per QUESTO fotogramma.
+
+    La focale dell'EXIF vale solo per la foto che la porta. I fotogrammi del video
+    dal vivo non hanno EXIF e hanno un campo visivo diverso (l'iPhone ritaglia il
+    video per stabilizzarlo): applicare loro la focale di una foto singola sbagliava
+    del 10% (1280 px contro 1405 calibrati), le pose uscivano storte e il volume
+    veniva scavato nei posti sbagliati. Gli intrinseci di sessione valgono quindi
+    solo per i fotogrammi senza EXIF.
+    """
+    if meta is not None and meta.focal_35mm:
+        return intrinsics_from_exif(width, height, meta.focal_35mm)
+    return session.intrinsics
+
+
+def intrinsics_for(session, image_shape, views):
+    """Intrinseci di sessione per i fotogrammi senza EXIF: calibrazione dalle viste
+    planari, altrimenti un campo visivo tipico dichiarando la minore precisione."""
     h, w = image_shape[:2]
     spec = load_mat_spec()
-    from_exif = intrinsics_from_exif(w, h, focal_35mm)
-    if from_exif is not None:
-        return from_exif
     estimated = calibrate_from_views(views, (w, h), spec) if len(views) >= 3 else None
     if estimated is not None:
         K, dist = estimated
@@ -154,8 +168,21 @@ def reprojection_limit(width: int, height: int, provisional: bool = False) -> fl
     return base * longest / REFERENCE_LONG_SIDE_PX
 
 
-def analyse_frame(image_bgr, session, limits, spec=None, focal_35mm=None):
-    """Posa e qualità di un fotogramma. Restituisce (pose, quality)."""
+MIN_MARKERS = 2                 # un marker solo da 26 mm dà pose ambigue (IPPE)
+# Camminando si tiene il telefono alto: in una scansione reale 13 foto su 15 erano
+# fra 50° e 73°, e l'altezza è uscita 62 mm invece di 23. Oltre questo numero di
+# viste alte, un'altra vista alta non aggiunge nulla: la guida chiede di abbassarsi.
+ENOUGH_HIGH_VIEWS = 8
+HIGH_VIEW_ELEVATION = 45.0
+ENOUGH_HIGH_REASON = "abbastanza viste dall'alto: abbassa il telefono quasi a filo del tavolo"
+
+
+def analyse_frame(image_bgr, session, limits, spec=None, focal_35mm=None, exclude_frame_id=None):
+    """Posa e qualità di un fotogramma. Restituisce (pose, quality).
+
+    `exclude_frame_id`: lo scatto stesso, se è già in sessione (reinvio dopo una
+    rete caduta). Senza, veniva giudicato «vista già acquisita» rispetto a sé stesso.
+    """
     spec = spec or load_mat_spec()
     quality = measure_quality(image_bgr, limits)
     grey = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
@@ -163,11 +190,20 @@ def analyse_frame(image_bgr, session, limits, spec=None, focal_35mm=None):
     if len(ids) == 0:
         quality.reasons.append("tappetino non inquadrato")
         return None, quality
-    intrinsics = session.intrinsics
-    if intrinsics is None or (intrinsics.source == "fallback_fov" and focal_35mm):
-        intrinsics = intrinsics_for(session, image_bgr.shape, [(ids, corners)], focal_35mm)
-    session.intrinsics = intrinsics
+    if len(ids) < MIN_MARKERS:
+        # quattro angoli ravvicinati non fissano bene l'inclinazione: la posa può
+        # «ribaltarsi» e scavare il volume dal lato sbagliato
+        quality.reasons.append("serve almeno due marker interi nell'inquadratura")
+        return None, quality
     frame_h, frame_w = image_bgr.shape[:2]
+    if focal_35mm:
+        intrinsics = intrinsics_from_exif(frame_w, frame_h, focal_35mm)   # solo per questo scatto
+    else:
+        intrinsics = session.intrinsics
+        # «exif» qui è un residuo delle versioni precedenti: non vale per il video
+        if intrinsics is None or intrinsics.source == "exif":
+            intrinsics = intrinsics_for(session, image_bgr.shape, [(ids, corners)])
+        session.intrinsics = intrinsics
     K = matrix_of(intrinsics, frame_w, frame_h)
     dist = np.array(intrinsics.dist) if intrinsics.dist else None
     limit = reprojection_limit(frame_w, frame_h, provisional=intrinsics.reduced_accuracy)
@@ -183,12 +219,18 @@ def analyse_frame(image_bgr, session, limits, spec=None, focal_35mm=None):
                       elevation_deg=round(elevation, 2), distance_mm=round(distance, 1),
                       markers_used=used)
     for other in session.frames:
+        if other.frame_id == exclude_frame_id:
+            continue
         if other.pose and other.state == "accepted":
             if angular_separation((azimuth, elevation),
                                   (other.pose.azimuth_deg, other.pose.elevation_deg)) \
                     < MIN_ANGULAR_SEPARATION:
                 quality.reasons.append("vista già acquisita: spostati di più")
                 break
+    high = sum(1 for o in session.frames if o.frame_id != exclude_frame_id and o.pose
+               and o.state == "accepted" and o.pose.elevation_deg >= HIGH_VIEW_ELEVATION)
+    if elevation >= HIGH_VIEW_ELEVATION and high >= ENOUGH_HIGH_VIEWS:
+        quality.reasons.append(ENOUGH_HIGH_REASON)
     return pose, quality
 
 
@@ -229,35 +271,41 @@ def refine_calibration(session, store, spec=None):
     if not metas:
         return session.intrinsics
 
+    # Si calibra solo sui fotogrammi senza EXIF (il video): le foto con EXIF hanno
+    # già la loro focale e un campo visivo diverso.
+    plain = [i for i, m in enumerate(metas) if not m.focal_35mm]
     # cv2.calibrateCamera accetta una sola dimensione d'immagine: mescolare scatti
     # verticali e orizzontali darebbe intrinseci privi di senso. Si calibra sul
     # gruppo più numeroso e si adatta poi ogni singolo fotogramma.
-    landscape = [i for i, (w, h) in enumerate(sizes) if w >= h]
-    portrait = [i for i, (w, h) in enumerate(sizes) if w < h]
+    landscape = [i for i in plain if sizes[i][0] >= sizes[i][1]]
+    portrait = [i for i in plain if sizes[i][0] < sizes[i][1]]
     group = landscape if len(landscape) >= len(portrait) else portrait
     size = sizes[group[0]] if group else sizes[0]
     calibration_views = [detections[i] for i in group
                          if len(detections[i][0]) >= 2 and sizes[i] == size]
-
-    # Con la focale dall'EXIF non si ricalibra: quel dato è più affidabile di una
-    # stima da bersaglio planare, dove la focale è mal condizionata.
-    trust_exif = session.intrinsics is not None and session.intrinsics.source == "exif"
-    calibrated = None if trust_exif else (
-        calibrate_from_views(calibration_views, size, spec)
-        if len(calibration_views) >= 3 else None)
+    calibrated = (calibrate_from_views(calibration_views, size, spec)
+                  if len(calibration_views) >= 3 else None)
     if calibrated is not None:
         K, dist = calibrated
         session.intrinsics = CameraIntrinsics(
             fx=float(K[0, 0]), fy=float(K[1, 1]), cx=float(K[0, 2]), cy=float(K[1, 2]),
             ref_width=size[0], ref_height=size[1],
             dist=[float(x) for x in dist], source="planar_refined", reduced_accuracy=False)
-    dist = np.array(session.intrinsics.dist) if session.intrinsics.dist else None
-    provisional = session.intrinsics.reduced_accuracy
+    elif plain and (session.intrinsics is None or session.intrinsics.source == "exif"):
+        K = guess_intrinsics(*sizes[plain[0]])
+        session.intrinsics = CameraIntrinsics(
+            fx=float(K[0, 0]), fy=float(K[1, 1]), cx=float(K[0, 2]), cy=float(K[1, 2]),
+            ref_width=sizes[plain[0]][0], ref_height=sizes[plain[0]][1], dist=[],
+            source="fallback_fov", reduced_accuracy=True)
     for meta, (ids, corners), (frame_w, frame_h) in zip(metas, detections, sizes):
         # ogni fotogramma ha la sua geometria: la matrice va adattata al suo
         # orientamento e alla sua risoluzione, non presa tale e quale
-        K = matrix_of(session.intrinsics, frame_w, frame_h)
-        limit = reprojection_limit(frame_w, frame_h, provisional=provisional)
+        intrinsics = frame_intrinsics(session, meta, frame_w, frame_h)
+        if intrinsics is None:
+            continue
+        K = matrix_of(intrinsics, frame_w, frame_h)
+        dist = np.array(intrinsics.dist) if intrinsics.dist else None
+        limit = reprojection_limit(frame_w, frame_h, provisional=intrinsics.reduced_accuracy)
         try:
             rvec, tvec, error, used = estimate_pose(ids, corners, spec, K, dist,
                                                     reproj_limit=limit)
@@ -289,16 +337,18 @@ def usable_frames(session, store, spec=None, progress=None):
     for done, meta in enumerate(candidates):                        # ordine stabile
         if progress:
             progress(done / max(1, len(candidates)))
-        if meta.state != "accepted" or meta.pose is None or session.intrinsics is None:
+        if meta.state != "accepted" or meta.pose is None:
             rejected.append(meta)
             continue
         data = (store.frames_dir(session.id) / meta.filename).read_bytes()
         image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-        if image is None:
+        intrinsics = frame_intrinsics(session, meta, image.shape[1], image.shape[0]) \
+            if image is not None else None
+        if intrinsics is None:
             rejected.append(meta)
             continue
-        dist = np.array(session.intrinsics.dist) if session.intrinsics.dist else None
-        K = matrix_of(session.intrinsics, image.shape[1], image.shape[0])
+        dist = np.array(intrinsics.dist) if intrinsics.dist else None
+        K = matrix_of(intrinsics, image.shape[1], image.shape[0])
         silhouette, info = segment_frame(image, spec, meta.pose.rvec, meta.pose.tvec, K, dist)
         verdict, reason = silhouette_verdict(info)
         if meta.mask_edits:

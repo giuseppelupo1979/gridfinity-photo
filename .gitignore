@@ -15,3 +15,6 @@ generated/
 # Locale
 .claude/
 .DS_Store
+
+# certificato HTTPS locale (GF_HTTPS=1 ./run.sh): mai nel repository
+.certs/

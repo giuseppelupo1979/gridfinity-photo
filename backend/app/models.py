@@ -4,6 +4,16 @@ from pydantic import BaseModel, Field, model_validator
 Point = tuple[float, float]
 
 
+class MaskEdit(BaseModel):
+    x_mm: float
+    y_mm: float
+    radius_mm: float = Field(3, gt=0, le=30)
+    mode: Literal["add", "erase"]
+
+
+ShapeMode = Literal["raw", "hull", "min-rect", "rounded-rect", "symmetrised"]
+
+
 class AnalyzeOptions(BaseModel):
     corners: list[Point] | None = Field(None, min_length=4, max_length=4)
     distance_mm: float = Field(600, ge=100, le=5000)
@@ -13,8 +23,11 @@ class AnalyzeOptions(BaseModel):
     shadow_sensitivity: float = Field(0.5, ge=0, le=1)
     simplify_mm: float = Field(0.3, ge=0, le=3)
     smooth: bool = False
-    shape_mode: Literal["raw", "hull", "min-rect", "rounded-rect", "symmetrised"] = "raw"
+    shape_mode: ShapeMode = "raw"
     corner_radius_mm: float = Field(3, ge=0, le=30)
+    # correzioni del pennello già fatte: rianalizzando la stessa foto (per esempio
+    # cambiando la sensibilità) andavano perse senza avviso
+    mask_edits: list[MaskEdit] = Field(default_factory=list, max_length=5000)
 
 
 class BinParams(BaseModel):
@@ -57,21 +70,19 @@ class BinParams(BaseModel):
 
 
 class GenerateRequest(BaseModel):
-    outline_mm: list[Point]
+    outline_mm: list[Point] = Field(min_length=3, max_length=20000)
     params: BinParams
-
-
-class MaskEdit(BaseModel):
-    x_mm: float
-    y_mm: float
-    radius_mm: float = Field(3, gt=0, le=30)
-    mode: Literal["add", "erase"]
 
 
 class RefineRequest(BaseModel):
     analysis_id: str
-    edits: list[MaskEdit]
+    edits: list[MaskEdit] = Field(default_factory=list, max_length=5000)
     simplify_mm: float = Field(0.3, ge=0, le=3)
+    # Forma e levigatura agiscono sul contorno, non sulla maschera: si ricalcolano
+    # dalla maschera già in memoria, senza ricaricare e rianalizzare la foto (~3 s).
+    shape_mode: ShapeMode | None = None
+    smooth: bool | None = None
+    corner_radius_mm: float | None = Field(None, ge=0, le=30)
 
 
 class RecipeImport(BaseModel):
