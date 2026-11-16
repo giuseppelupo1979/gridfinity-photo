@@ -19,7 +19,7 @@ fi
 grep -q '^    build: ./repo' compose.yml
 
 chmod +x update-server.sh
-( crontab -l 2>/dev/null | grep -v update-server.sh
+( crontab -l 2>/dev/null | grep -v update-server.sh || true
   echo '*/5 * * * * flock -n /tmp/gridfinity-update.lock /opt/stack/gridfinity/update-server.sh >> /home/ubuntu/gridfinity-update.log 2>&1'
 ) | crontab -
 echo "installato: il primo giro lo fa il cron, oppure lancia ./update-server.sh"
