@@ -3,6 +3,15 @@ set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 cd "$ROOT"
 
+# Aggiornamento da GitHub a ogni avvio (fast-forward di main, mai a lavoro non salvato).
+# Si disattiva con GF_UPDATE=0. Se è cambiato qualcosa, ci si rilancia col codice nuovo:
+# questo stesso file potrebbe essere stato aggiornato.
+if [ "${GF_UPDATE:-1}" = "1" ] && [ "${GF_UPDATED:-0}" != "1" ] && [ -f scripts/self_update.sh ]; then
+  update_code=0
+  sh scripts/self_update.sh || update_code=$?
+  if [ "$update_code" -eq 10 ]; then GF_UPDATED=1 exec sh "$ROOT/run.sh" "$@"; fi
+fi
+
 # Primo interprete supportato. scikit-image non ha pacchetti pronti per Python 3.15
 # e la sua compilazione fallisce: il "python3" di sistema non va preso alla cieca.
 pick_python() {

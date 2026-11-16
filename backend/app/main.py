@@ -40,7 +40,7 @@ async def lifespan(_app):
         task.cancel()
 
 
-app = FastAPI(title="Gridfinity Photo Generator", version="1.4.0", lifespan=lifespan)
+app = FastAPI(title="Gridfinity Photo Generator", version="1.5.0", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -63,7 +63,12 @@ def clean_jobs(max_age_s=86400):
 # le sessioni di scansione stanno su disco sotto jobs/, che sul VPS è un volume
 # persistente: sopravvivono a un riavvio e vengono ripulite dopo 24 h
 scan_api.STORE = ScanStore(JOBS / "scans")
-app.include_router(scan_api.router)
+# La scansione 3D a giro non è più nell'interfaccia: le sue rotte restano spente
+# salvo GF_ENABLE_SCAN=1. Sul server pubblico /api/scan/* era esente dalla Basic Auth
+# per il telefono: con la funzione spenta non resta alcuna superficie aperta.
+SCAN_ENABLED = os.environ.get("GF_ENABLE_SCAN", "0") == "1"
+if SCAN_ENABLED:
+    app.include_router(scan_api.router)
 
 CLEANUP_EVERY_S = 3600
 

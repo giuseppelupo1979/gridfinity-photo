@@ -35,15 +35,27 @@ non lasciano mai la macchina su cui gira il server.
    (≥ 20 % del frame). Se fallisce, l'utente clicca i quattro angoli a mano.
 3. **Rettifica prospettica** — omografia che riporta il foglio a 2100 × 2970 px
    (o ruotato se orizzontale): **0,1 mm per pixel**, la scala metrica dell'intero sistema.
-4. **Segmentazione oggetto** — distanza colore nello spazio LAB dal fondo (mediana del
-   bordo del foglio), morfologia, componente connessa più grande, raffinamento GrabCut.
+4. **Segmentazione oggetto** — distanza colore nello spazio LAB dal fondo, dopo aver
+   tolto l'illuminazione non uniforme (superficie di secondo grado adattata alla carta,
+   in modo robusto). Le **ombre** (carta più scura ma senza colore proprio, croma ≤ 5)
+   non contano come oggetto. Poi morfologia, componente connessa più grande,
+   raffinamento GrabCut deterministico (stesso risultato a ogni analisi).
 5. **Correzione manuale** (opzionale) — pennello Aggiungi/Cancella direttamente
    sull'anteprima; la maschera viene modificata lato server.
 6. **Estrazione contorno** — `approxPolyDP` con tolleranza in mm, poi trasformazioni
    opzionali (convessa, rettangolo minimo, rettangolo raccordato, simmetrizzata),
-   levigatura di Chaikin, **correzione di parallasse** (scala il contorno di
-   `(distanza − altezza) / distanza`) e **flip dell'asse Y** (le immagini hanno Y verso
-   il basso, i modelli 3D verso l'alto: senza flip la tasca risulterebbe specchiata).
+   levigatura di Chaikin, **correzione di parallasse** e **flip dell'asse Y** (le immagini
+   hanno Y verso il basso, i modelli 3D verso l'alto: senza flip la tasca risulterebbe
+   specchiata). La parallasse si corregge attorno al punto del foglio sotto l'obiettivo
+   (calcolato dai quattro angoli e dalla focale EXIF), a **metà dell'altezza** scritta:
+   è dove un oggetto con bordi arrotondati è più largo. Scalare attorno al centro
+   dell'oggetto stringeva anche i lati già corretti.
+6b. **Foto di profilo** (facoltativa) — una foto di lato, a filo del tavolo, su sfondo
+   chiaro. Dà lo **spessore massimo** e i tratti in cui l'oggetto sta sollevato dal
+   tavolo (i manici di una pinza). Niente marker: la scala viene dalla lunghezza
+   dell'oggetto già misurata dall'alto. La linea del tavolo è il lato su cui la
+   sagoma appoggia per più tratto; il rialzo è quanto la parte sottile sta sollevata,
+   meno 0,5 mm. Il contenitore non è un guanto: ha al massimo **due livelli di fondo**.
 7. **Generazione mesh** — base Gridfinity a 4 livelli (piedini loft 35,6 → 41,5 mm su
    passo 42), corpo, tasca per differenza booleana (motore **Manifold**), optional:
    magneti, viti, smusso magneti, scassi dita, stacking lip col profilo di accoppiamento
@@ -63,8 +75,11 @@ Precisione realistica dell'ingombro: **± 0,5–1 mm** con una buona foto.
 │   └── app/
 │       ├── main.py            # API FastAPI, gestione errori, download, pulizia jobs
 │       ├── models.py          # Schemi Pydantic (opzioni analisi, parametri bin)
-│       ├── image_pipeline.py  # Visione: foglio, rettifica, maschera, contorno, EXIF
-│       └── geometry.py        # Motore 3D: loft, booleane Manifold, export 3MF/GLB
+│       ├── image_pipeline.py  # Visione: foglio, rettifica, luce, maschera, contorno, EXIF
+│       ├── side_profile.py    # Foto di profilo: spessore massimo e parti sollevate
+│       ├── geometry.py        # Motore 3D: loft, booleane Manifold, fondo a due livelli
+│       └── scan_*.py, camera_pose.py, visual_hull.py, multiview_segmentation.py
+│                              # scansione 3D a giro (spenta di default, v. sotto)
 ├── frontend/
 │   ├── src/main.tsx           # SPA React: upload, pennello, parametri, viewer 3D
 │   ├── src/style.css
@@ -74,7 +89,10 @@ Precisione realistica dell'ingombro: **± 0,5–1 mm** con una buona foto.
 │   └── test_geometry.py       # watertight, dimensioni, magneti, tasca, lip, 3MF
 ├── samples/                   # foto sintetica + STL/3MF attesi per confronto
 ├── genera_modello.py          # script originale di riferimento (Ricoh GR III)
-├── run.sh                     # bootstrap locale: venv + npm build + uvicorn
+├── run.sh                     # avvio locale: aggiorna da GitHub, venv, build, uvicorn
+├── scripts/self_update.sh     # aggiornamento da GitHub (solo fast-forward di main)
+├── deploy/                    # aggiornamento automatico della versione online
+├── .github/workflows/ci.yml   # test, build e pubblicazione dell'immagine Docker
 ├── Dockerfile                 # build multi-stage (node → python slim)
 ├── docker-compose.yml
 └── requirements.txt
@@ -207,7 +225,9 @@ misure cablate. Non viene importato dalla webapp.
 |---|---|---|
 | `POST` | `/api/analyze` | multipart: `image` (file) + `options` (JSON `AnalyzeOptions`). Restituisce `analysis_id`, contorno mm, bbox, area, anteprima, quad foglio, distanza/EXIF, warning prospettiva |
 | `POST` | `/api/mask/refine` | JSON `RefineRequest`: colpi di pennello. Restituisce contorno, anteprima, bbox, area aggiornati |
-| `POST` | `/api/generate` | JSON `{outline_mm, params}`. Restituisce GLB base64, statistiche (volume, bbox, watertight, griglia minima) e `job_id` |
+| `POST` | `/api/generate` | JSON `{outline_mm, params, raised_zones_mm?}`. Restituisce GLB base64, statistiche (volume, bbox, watertight, griglia minima, avvisi) e `job_id` |
+| `POST` | `/api/profile` | multipart: foto di lato + `options` (`outline_mm`, `flip`). Restituisce spessore massimo, rialzo del fondo, zone da rialzare, anteprima |
+| `POST` | `/api/profile/zones` | ricalcola le zone rialzate per una sagoma o un verso diversi, senza rifare l'analisi |
 | `GET` | `/api/download/{job}.stl\|3mf\|json` | scarica i file del job (nome dal `filename_prefix`) |
 | `POST` | `/api/recipe/import` | valida una ricetta JSON e restituisce i parametri normalizzati |
 | `GET` | `/api/health` | `{"status": "ok"}` |
@@ -231,8 +251,16 @@ curl -s -X POST http://127.0.0.1:8000/api/analyze \
 
 Ogni controllo ha un'icona **ⓘ** con la spiegazione contestuale. In sintesi:
 
-1. **01 · Acquisizione** — trascina la foto, poi «Rileva foglio e oggetto». Se il
-   foglio non viene trovato, clicca i quattro angoli sulla foto (in qualsiasi ordine).
+1. **01 · Foto** — due passi, uno sotto l'altro.
+   **① Foto dall'alto**: trascina la foto dell'oggetto su un A4; l'analisi parte da
+   sola. Se il foglio non viene trovato, clicca i quattro angoli sulla foto (in
+   qualsiasi ordine; «Annulla angoli» o «Ridefinisci angoli» per rifarli).
+   **② Foto di lato, facoltativa**: solo per oggetti con parti sollevate dal tavolo.
+   Oggetto parallelo al lato lungo del foglio, foglio bianco in piedi dietro, telefono
+   appoggiato sul foglio con l'obiettivo a filo del piano, dal bordo che nella foto
+   dall'alto sta in basso. Compaiono spessore massimo e rialzo del fondo (modificabili),
+   «Inverti verso» se la zona verde è dal lato sbagliato. Senza questa foto il fondo
+   resta piatto e l'STL è già scaricabile.
 2. **02 · Misure e forma** — altezza oggetto, **misurata col calibro** (la foto da
    sola non può ricavarla). Propone l'Altezza Z del contenitore e corregge la
    prospettiva considerando metà altezza, dove di solito l'oggetto è più largo:
@@ -310,6 +338,13 @@ pulsante di adattamento descritto sopra.
 ---
 
 ## Scansione 3D con lo smartphone
+
+> **Sperimentale e spenta di default.** Dalla versione 1.5 la scansione a giro non è
+> più nell'interfaccia del computer: la foto di lato dà spessore e rialzo con molta
+> meno fatica e senza dipendere dal calcolo della posizione del telefono, che nelle
+> viste basse sbaglia. Le rotte `/api/scan/*` esistono solo con `GF_ENABLE_SCAN=1`
+> (e senza pannello sul computer: il codice resta in `frontend/src/scan/`). Questa
+> sezione descrive come funzionava; sul server pubblico lasciala spenta.
 
 Alternativa alla foto singola: il telefono scatta 8–16 foto girando attorno
 all'oggetto e il computer ne ricostruisce l'**ingombro 3D**, ricavando anche
@@ -434,24 +469,9 @@ vale più e il telefono deve ripartire da un QR nuovo.
 
 ### Sul server pubblico
 
-Sul VPS l'indirizzo del QR è già raggiungibile e l'HTTPS c'è. Va però esentata
-dalla Basic Auth la parte di scansione, altrimenti il telefono riceve 401 prima
-di arrivare all'app; quelle rotte si difendono col token di sessione:
-
-```
-gridfinity.giuseppelupo.net {
-	encode zstd gzip
-	import security_headers
-	@protetto not path /api/scan/*
-	basic_auth @protetto {
-		giuseppe <hash-bcrypt>
-	}
-	request_body { max_size 30MB }
-	reverse_proxy gridfinity:8000 {
-		transport http { read_timeout 300s }
-	}
-}
-```
+Lascia la scansione **spenta** (`GF_ENABLE_SCAN` non impostata): così nessuna rotta
+`/api/scan/*` è raggiungibile e la Basic Auth può coprire tutto il sito, senza
+l'esenzione per il telefono che serviva in passato.
 
 ---
 
@@ -486,6 +506,13 @@ chmod +x run.sh
 ./run.sh
 ```
 
+A ogni avvio `run.sh` controlla GitHub e, se `main` è avanti, lo porta avanti
+(**solo fast-forward, solo su `main`, solo a lavoro locale salvato**; se qualcosa non
+torna salta l'aggiornamento e l'app parte lo stesso). Si disattiva con `GF_UPDATE=0`.
+Variabili: `GF_PORT`, `GF_HOST=0.0.0.0` (visibile in rete locale), `GF_HTTPS=1`
+(HTTPS con certificato locale, porta 8443), `GF_ENABLE_SCAN=1` (scansione a giro),
+`GF_PYTHON`, `GF_JOBS_DIR`.
+
 Al primo avvio crea `.venv` col primo Python supportato (3.13, 3.12, 3.14, 3.11; si
 forza con `GF_PYTHON=python3.12`), e lo ricrea da solo se l'interprete originale non
 esiste più. Reinstalla le dipendenze solo quando `requirements.txt` cambia (versioni
@@ -501,7 +528,7 @@ dopo 24 h).
 docker compose up --build
 ```
 
-Build multi-stage: Node 22 compila la SPA, l'immagine finale è `python:3.12-slim` con
+Build multi-stage: Node 22 compila la SPA, l'immagine finale è `python:3.13-slim` con
 le sole librerie di sistema necessarie. Porta 8000, volume `./jobs` per i file generati.
 
 ---
@@ -628,6 +655,12 @@ sudo -u gridfinity .venv/bin/pytest -q
 sudo systemctl restart gridfinity
 ```
 
+### Aggiornamenti automatici (versione online)
+
+La CI (`.github/workflows/ci.yml`) esegue i test a ogni push; su `main`, se passano,
+pubblica l'immagine su GHCR. Il server la scarica da solo ogni 5 minuti: configurazione
+una tantum in [`deploy/SETUP_SERVER.md`](deploy/SETUP_SERVER.md).
+
 ### Alternativa: Docker sul server
 
 ```bash
@@ -642,7 +675,7 @@ automatica (24 h); il volume la rende persistente tra i riavvii.
 ## Test e calibrazione
 
 ```bash
-.venv/bin/pytest -q      # ~120 test, circa 3 minuti; non toccano jobs/ (usano GF_JOBS_DIR)
+.venv/bin/pytest -q      # ~130 test, circa 3 minuti; non toccano jobs/ (usano GF_JOBS_DIR)
 ```
 
 La suite crea un A4 sintetico con rettangolo 80×40 mm e verifica: dimensioni frontali e
@@ -659,8 +692,11 @@ aumenta la distanza di scatto, controlla che tutto il foglio sia nel frame e rip
 
 ## Limiti noti
 
-- L'altezza dell'oggetto **non** si ricava dalla foto: va misurata (serve solo per la
-  correzione di parallasse).
+- L'altezza dell'oggetto **non** si ricava dalla foto dall'alto: va misurata, o
+  ricavata dalla foto di lato.
+- La foto di lato è verificata su immagini sintetiche e a mano su un solo oggetto
+  reale: serve ancora un collaudo su più oggetti (pinze, mouse, utensili).
+- Il fondo ha al massimo due livelli: non copia il profilo di un oggetto complesso.
 - Oggetti bianchi su foglio bianco, trasparenti o con ombre nette richiedono il
   pennello di correzione.
 - Stato analisi in RAM (max 8 foto): riavviare il servizio invalida gli `analysis_id`
