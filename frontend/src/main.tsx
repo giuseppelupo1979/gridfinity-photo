@@ -154,7 +154,8 @@ function App(){
     setFix(j?.minimum_grid?[Math.max(params.grid_x,j.minimum_grid[0]),Math.max(params.grid_y,j.minimum_grid[1])]:null);
     setMessage(j?`${j.message} ${j.hint}`:`Errore del server (${r.status}).`);return}
    setStale(false);setFix(null);setGlb(j.mesh_glb_b64);setJob(j.job_id);
-   setMessage([`Pronto · ${j.stats.volume_cm3} cm³ · ${j.stats.watertight?"chiuso":"errore mesh"}`,...(j.stats.warnings||[])].join(" · "));
+   setMessage([`Pronto · ${j.stats.volume_cm3} cm³ · ${j.stats.watertight?"chiuso":"errore mesh"}`,...(j.stats.warnings||[]),
+    ...(profileRef.current?[]:["puoi già scaricare l'STL: la foto di lato è facoltativa"])].join(" · "));
   }catch{
    // prima un errore di rete lasciava «Generazione 3D…» a schermo per sempre
    if(seq===genSeq.current){setStale(true);setJob("");setMessage("Generazione non riuscita: controlla che il server sia acceso e riprova.")}
@@ -253,10 +254,10 @@ function App(){
      {file&&!analysis&&!busy&&<button className="primary" onClick={()=>analyze()}>Riprova il rilevamento</button>}
     </div>
     <div className={`step ${profile?"done":""} ${analysis?"":"locked"}`}>
-     <div className="stephead"><b>2</b><span><strong>Foto di lato <em>facoltativa</em></strong><small>per oggetti con parti sollevate o spessore irregolare</small></span>{profile&&<i aria-label="fatto">✓</i>}<Info title="Come scattare la foto di lato" text="Lascia l'oggetto sul foglio, parallelo al lato lungo. Dietro metti in piedi un foglio bianco (appoggiato a un libro). Appoggia il telefono sul foglio davanti all'oggetto, con l'obiettivo a filo del piano, zoom 2×, e scatta dal bordo del foglio che nella foto dall'alto sta in basso. Niente marker: la scala viene dalla lunghezza già misurata dall'alto."/></div>
+     <div className="stephead"><b>2</b><span><strong>Foto di lato <em className="pill">facoltativa</em></strong><small>solo per oggetti con parti sollevate dal tavolo: altrimenti salta questo passo</small></span>{profile&&<i aria-label="fatto">✓</i>}<Info title="Come scattare la foto di lato" text="Lascia l'oggetto sul foglio, parallelo al lato lungo. Dietro metti in piedi un foglio bianco (appoggiato a un libro). Appoggia il telefono sul foglio davanti all'oggetto, con l'obiettivo a filo del piano, zoom 2×, e scatta dal bordo del foglio che nella foto dall'alto sta in basso. Niente marker: la scala viene dalla lunghezza già misurata dall'alto."/></div>
      <input ref={profileInput} type="file" accept="image/*" hidden onChange={e=>e.target.files?.[0]&&loadProfile(e.target.files[0])}/>
      {!analysis?<p className="muted">Si attiva dopo la foto dall'alto.</p>
-     :!profile?<label className="drop small" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();const f=e.dataTransfer.files[0];if(f)loadProfile(f)}} onClick={e=>{e.preventDefault();profileInput.current?.click()}}><span>↑</span><strong>Trascina la foto di lato</strong><small>telefono appoggiato sul foglio, foglio bianco in piedi dietro</small></label>
+     :!profile?<label className="drop small" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();const f=e.dataTransfer.files[0];if(f)loadProfile(f)}} onClick={e=>{e.preventDefault();profileInput.current?.click()}}><span>↑</span><strong>Trascina la foto di lato</strong><small>facoltativa · telefono sul foglio, foglio bianco in piedi dietro</small></label>
      :<div className="profilebox">
       <img src={`data:image/png;base64,${profile.preview_png_b64}`} alt="Profilo laterale con linea del tavolo e parti sollevate"/>
       <div className="twocol">
