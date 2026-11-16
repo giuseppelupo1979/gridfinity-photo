@@ -657,9 +657,14 @@ sudo systemctl restart gridfinity
 
 ### Aggiornamenti automatici (versione online)
 
-La CI (`.github/workflows/ci.yml`) esegue i test a ogni push; su `main`, se passano,
-pubblica l'immagine su GHCR. Il server la scarica da solo ogni 5 minuti: configurazione
-una tantum in [`deploy/SETUP_SERVER.md`](deploy/SETUP_SERVER.md).
+Ogni push su `main` fa girare la CI (`.github/workflows/ci.yml`): test, build del
+frontend, build e prova di avvio dell'immagine Docker. Solo se tutto passa, il ramo
+**`release`** viene portato a quel commit. Il VPS controlla `release` ogni 5 minuti
+(cron + `deploy/update-server.sh`): se è cambiato, ricostruisce, riavvia e aspetta che il
+container sia sano; se qualcosa fallisce torna da solo all'immagine precedente e non
+ritenta quel commit. Il server usa una deploy key di **sola lettura** per questo repo.
+Installazione, comandi per sospendere, tornare indietro o revocare l'accesso:
+[`deploy/SETUP_SERVER.md`](deploy/SETUP_SERVER.md).
 
 ### Alternativa: Docker sul server
 
