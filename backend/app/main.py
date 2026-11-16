@@ -8,7 +8,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from shapely.geometry import Polygon
 from starlette.concurrency import run_in_threadpool
-from .models import AnalyzeOptions, GenerateRequest, RefineRequest, RecipeImport
+from .models import (AnalyzeOptions, GenerateRequest, ProfileOptions, RefineRequest,
+                     RecipeImport, ZonesRequest)
+from .side_profile import analyse_side, outline_axis, raised_zones
 from .image_pipeline import (ANALYSES, DetectionError, analyze_bytes, apply_mask_edits,
                              outline_from_mask, preview)
 from .geometry import GridTooSmall, build_mesh, export_3mf, glb_b64
@@ -145,7 +147,7 @@ async def refine(req: RefineRequest):
 @app.post("/api/generate")
 async def generate(req: GenerateRequest):
     try:
-        mesh, stats = await run_in_threadpool(build_mesh, req.outline_mm, req.params)
+        mesh, stats = await run_in_threadpool(build_mesh, req.outline_mm, req.params, req.raised_zones_mm)
     except GridTooSmall as exc:
         response = error(422, "grid_too_small", str(exc),
                          "Allarga la griglia, riduci il numero di cavità o il gioco per lato.")
@@ -179,6 +181,49 @@ async def download(job_id: str, extension: str):
         except Exception:
             pass
     return FileResponse(path, media_type=media, filename=f"{prefix}.{extension}")
+
+
+@app.post("/api/profile")
+async def side_profile(image: UploadFile = File(...), options: str = Form("{}")):
+    """Foto di lato: spessore massimo e tratti sollevati dal tavolo."""
+    if image.size and image.size > MAX_UPLOAD_BYTES:
+        return error(413, "image_too_large", "Foto troppo grande.",
+                     f"Il limite è {MAX_UPLOAD_BYTES // 1024 // 1024} MB.")
+    try:
+        opts = ProfileOptions.model_validate_json(options)
+        data = await image.read()
+        return await run_in_threadpool(_side_profile, data, opts)
+    except DetectionError:
+        return error(422, "object_not_found", "Non trovo l'oggetto nella foto di profilo.",
+                     "Serve uno sfondo chiaro e uniforme: un foglio bianco in piedi dietro "
+                     "l'oggetto e il telefono appoggiato sul foglio su cui sta l'oggetto.")
+    except ValidationError as exc:
+        return error(422, "invalid_parameters", "Opzioni non valide.",
+                     "; ".join(e["msg"] for e in exc.errors()))
+    except ValueError as exc:
+        return error(422, "invalid_image", str(exc), "Usa una foto JPEG o PNG.")
+
+
+def _side_profile(data, opts):
+    import cv2
+    import numpy as np
+    image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        raise ValueError("Formato immagine non leggibile")
+    _, _, _, length = outline_axis(opts.outline_mm)
+    result = analyse_side(image, length)
+    result["raised_zones_mm"] = raised_zones(opts.outline_mm, result["raised_ranges_mm"], opts.flip)
+    return result
+
+
+@app.post("/api/profile/zones")
+async def profile_zones(req: ZonesRequest):
+    """Zone del fondo rialzato per una sagoma: ricalcolate quando la sagoma cambia
+    o si inverte il verso, senza ricaricare la foto di profilo."""
+    try:
+        return {"raised_zones_mm": raised_zones(req.outline_mm, req.ranges_mm, req.flip)}
+    except ValueError as exc:
+        return error(422, "invalid_parameters", str(exc), "Rifai l'analisi della foto dall'alto.")
 
 
 @app.post("/api/recipe/import")

@@ -4,6 +4,7 @@ import numpy as np
 import trimesh
 from shapely.geometry import Polygon, box
 from shapely import affinity
+from shapely.ops import unary_union
 from trimesh.creation import cylinder, extrude_polygon
 
 PITCH, CLEAR, R_OUT, SEG = 42.0, .25, 4.0, 16
@@ -93,7 +94,7 @@ def boolean(op, meshes):
     return fn(meshes,engine="manifold")
 
 
-def normalize_outline(points, clearance):
+def normalize_outline(points, clearance, with_offset=False):
     """Sagoma pulita, allargata del gioco e centrata. Una sagoma vuota o a punti
     allineati va rifiutata qui con un messaggio chiaro: più avanti diventava un
     errore interno di GEOS (500) senza spiegazioni."""
@@ -105,7 +106,12 @@ def normalize_outline(points, clearance):
         raise ValueError("Sagoma non valida: area nulla o punti allineati.")
     p=p.buffer(clearance,join_style="round")
     if p.geom_type!="Polygon": p=max(p.geoms,key=lambda g:g.area)
-    c=p.centroid; return affinity.translate(p,-c.x,-c.y)
+    c=p.centroid; out=affinity.translate(p,-c.x,-c.y)
+    return (out,(c.x,c.y)) if with_offset else out
+
+
+def _polygons(geom):
+    return [geom] if geom.geom_type=="Polygon" else [g for g in getattr(geom,"geoms",[]) if g.geom_type=="Polygon"]
 
 
 class GridTooSmall(ValueError):
@@ -128,8 +134,20 @@ def minimum_grid(poly,count=1,spacing=4,layout="auto"):
     return math.ceil((w*cols+spacing*(cols-1)+4)/(PITCH)), math.ceil((d*rows+spacing*(rows-1)+4)/PITCH)
 
 
-def build_mesh(outline, p):
-    pocket=normalize_outline(outline,p.clearance_mm)
+def build_mesh(outline, p, raised_zones=None):
+    pocket,(ox,oy)=normalize_outline(outline,p.clearance_mm,with_offset=True)
+    # Fondo a due livelli: dove la foto di profilo vede l'oggetto sollevato dal tavolo
+    # il fondo sale e lo sostiene. Le zone arrivano nelle coordinate della sagoma e
+    # vanno spostate come la tasca; il gioco le allarga fino alle pareti.
+    raised=None
+    if raised_zones and p.raised_floor_mm>0:
+        zones=[Polygon(z).buffer(0) for z in raised_zones if len(z)>=3]
+        if zones:
+            # staccato di 0,3 mm dalle pareti: bordi curvi quasi coincidenti con quelli
+            # della tasca lasciavano lamelle sottilissime e il modello non si chiudeva
+            raised=affinity.translate(unary_union(zones).buffer(p.clearance_mm),-ox,-oy).intersection(pocket.buffer(-.3))
+            raised=raised.buffer(-.2).buffer(.2)          # via le schegge
+            if raised.is_empty or raised.area<1: raised=None
     # L'apertura superiore allarga la tasca per tutta la profondità: è a tutti gli
     # effetti parte della tasca, e va contata sia nella griglia minima sia nella
     # distanza fra le cavità. Prima veniva ignorata e con 5 mm le pareti sparivano.
@@ -189,6 +207,10 @@ def build_mesh(outline, p):
                 pads=[box(x-p.pad_size_mm/2,miny,x+p.pad_size_mm/2,maxy)]
             for pad in pads:
                 if not pad.is_empty: solid=boolean("union",[solid,prism(pad,floor-.1,pad_top)])
+        if raised is not None:
+            raised_top=min(h-.2,floor+p.raised_floor_mm)
+            parts=[prism(g,floor-.1,raised_top) for g in _polygons(affinity.translate(raised,x,y))]
+            if parts: solid=boolean("union",[solid]+parts)
         if p.finger_scallops!="none":
             # l'incavo va sulle pareti DI QUESTA tasca: serve a raggiungere l'oggetto con le dita,
             # quindi segue la cavità e non il perimetro del modulo
@@ -256,7 +278,8 @@ def build_mesh(outline, p):
         raise ValueError("Le pareti del bin risultano interrotte.")
     return solid,{"bbox":[round(float(x),3) for x in solid.extents],"volume_cm3":round(solid.volume/1000,2),
                   "watertight":True,"grid":[p.grid_x,p.grid_y,p.height_z],"minimum_grid":[needx,needy],
-                  "magnet_holes":4*len(centers) if magnets else 0,"warnings":warnings}
+                  "magnet_holes":4*len(centers) if magnets else 0,"warnings":warnings,
+                  "raised_floor_mm":p.raised_floor_mm if raised is not None else 0}
 
 
 def export_3mf(mesh,path):

@@ -61,6 +61,8 @@ class BinParams(BaseModel):
     embossed_text: str = Field("", max_length=40)
     text_depth_mm: float = Field(0.6, ge=0.2, le=2)
     filename_prefix: str = Field("gridfinity_photo", pattern=r"^[A-Za-z0-9_.-]+$")
+    # rialzo del fondo sotto le parti sollevate dell'oggetto (dalla foto di profilo)
+    raised_floor_mm: float = Field(0, ge=0, le=60)
 
     @model_validator(mode="after")
     def dimensions(self):
@@ -72,6 +74,18 @@ class BinParams(BaseModel):
 class GenerateRequest(BaseModel):
     outline_mm: list[Point] = Field(min_length=3, max_length=20000)
     params: BinParams
+    raised_zones_mm: list[list[Point]] = Field(default_factory=list, max_length=20)
+
+
+class ProfileOptions(BaseModel):
+    outline_mm: list[Point] = Field(min_length=3, max_length=20000)
+    flip: bool = False
+
+
+class ZonesRequest(BaseModel):
+    outline_mm: list[Point] = Field(min_length=3, max_length=20000)
+    ranges_mm: list[tuple[float, float]] = Field(default_factory=list, max_length=20)
+    flip: bool = False
 
 
 class RefineRequest(BaseModel):

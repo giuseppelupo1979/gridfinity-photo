@@ -96,7 +96,10 @@ def flatten_lighting(lab):
     ys, xs = np.mgrid[0:h:step, 0:w:step]
     x = xs.ravel() / w - .5; y = ys.ravel() / h - .5
     A = np.stack([np.ones_like(x), x, y, x * x, x * y, y * y], axis=1)
-    keep = np.ones(len(v), bool)
+    # si parte dai pixel più chiari: la carta è sempre la maggioranza, e un oggetto
+    # scuro grande, incluso nella prima stima, la trascinava in basso al punto da
+    # far scartare la carta stessa ai giri successivi
+    keep = v >= np.percentile(v, 30)
     for _ in range(5):
         coef, *_ = np.linalg.lstsq(A[keep], v[keep], rcond=None)
         residual = v - A @ coef

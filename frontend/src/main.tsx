@@ -1,19 +1,19 @@
 import React, {Suspense,lazy,useEffect,useRef,useState} from "react";
 import {createRoot} from "react-dom/client";
 import MobileScan from "./scan/MobileScan";
-import ScanPanel from "./scan/ScanPanel";
 import {sessionFromQuery} from "./scan/api";
 import {prepareShot} from "./scan/image";
 import "./style.css";
 
 type Analysis={analysis_id:string;outline_mm:number[][];bbox_mm:number[];area_mm2:number;preview_png_b64:string;parallax_scale:number;warnings:string[]};
-const defaults={grid_x:3,grid_y:2,height_z:4,clearance_mm:.5,top_extra_mm:0,cavity_count:1,cavity_layout:"auto",pocket_depth_mm:null as number|null,floor_z_mm:5.95,rim_chamfer_mm:1.2,magnets:true,screws:false,magnet_chamfer:false,stacking_lip:false,lite_base:false,rest_pads:"none",pad_size_mm:12,pad_height_mm:4,finger_scallops:"none",scallop_radius_mm:11,scallop_depth_mm:9,scallop_width_mm:24,through_hole_mm:0,label_tab:"none",label_height_mm:8,label_depth_mm:2,embossed_text:"",text_depth_mm:.6,filename_prefix:"gridfinity_photo"};
+const defaults={grid_x:3,grid_y:2,height_z:4,clearance_mm:.5,top_extra_mm:0,cavity_count:1,cavity_layout:"auto",pocket_depth_mm:null as number|null,floor_z_mm:5.95,rim_chamfer_mm:1.2,magnets:true,screws:false,magnet_chamfer:false,stacking_lip:false,lite_base:false,rest_pads:"none",pad_size_mm:12,pad_height_mm:4,finger_scallops:"none",scallop_radius_mm:11,scallop_depth_mm:9,scallop_width_mm:24,through_hole_mm:0,label_tab:"none",label_height_mm:8,label_depth_mm:2,embossed_text:"",text_depth_mm:.6,filename_prefix:"gridfinity_photo",raised_floor_mm:0};
 const acqDefaults={object_height_mm:0,distance_mm:600,shadow_sensitivity:.5,shape_mode:"raw",smooth:false,corner_radius_mm:3};
 
 // three.js sta in un modulo separato: la pagina del telefono non lo scarica mai
 const LazyViewer=lazy(()=>import("./Viewer"));
 function Viewer({data}:{data?:string}){return <Suspense fallback={<div className="viewer"/>}><LazyViewer data={data}/></Suspense>}
 type Edit={x_mm:number,y_mm:number,radius_mm:number,mode:string};
+type Profile={max_thickness_mm:number;raised_floor_mm:number;raised_ranges_mm:number[][];preview_png_b64:string;length_mm:number;flip:boolean};
 type Acq=typeof acqDefaults;
 const SHAPE_KEYS=["shape_mode","smooth","corner_radius_mm"];
 
@@ -62,6 +62,9 @@ function App(){
  const edits=useRef<Edit[]>([]);            // pennello: va rispedito a ogni rianalisi
  const analyzing=useRef(false);const rerun=useRef<{manual?:number[][]}|null>(null);
  const genSeq=useRef(0);const recipeInput=useRef<HTMLInputElement>(null);
+ // foto di profilo: spessore massimo e zone del fondo da rialzare (tasca a due livelli)
+ const [profile,setProfile]=useState<Profile|null>(null);const [zones,setZones]=useState<number[][][]>([]);
+ const profileInput=useRef<HTMLInputElement>(null);
  const [brush,setBrush]=useState({mode:"off" as "off"|"add"|"erase",radius:4});const [cursor,setCursor]=useState<{x:number,y:number}|null>(null);const stroke=useRef<{x:number,y:number}[]>([]);const maskImg=useRef<HTMLImageElement>(null);
  const patch=(k:string,v:unknown)=>setParams(p=>({...p,[k]:v}));
  const patchA=(k:string,v:unknown)=>setAcq(a=>({...a,[k]:v}));
@@ -140,7 +143,7 @@ function App(){
   // modello più recente con uno vecchio.
   const seq=++genSeq.current;setBusy("Generazione 3D…");
   try{
-   const r=await fetch("/api/generate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({outline_mm:analysis.outline_mm,params})});
+   const r=await fetch("/api/generate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({outline_mm:analysis.outline_mm,params,raised_zones_mm:zones})});
    const j=await r.json().catch(()=>null);
    if(seq!==genSeq.current)return;
    if(!r.ok||!j){
@@ -156,7 +159,33 @@ function App(){
    if(seq===genSeq.current){setStale(true);setJob("");setMessage("Generazione non riuscita: controlla che il server sia acceso e riprova.")}
   }finally{if(seq===genSeq.current)setBusy("")}
  }
- useEffect(()=>{if(!analysis)return;const t=setTimeout(generate,700);return()=>clearTimeout(t)},[analysis,params]);
+ useEffect(()=>{if(!analysis)return;const t=setTimeout(generate,700);return()=>clearTimeout(t)},[analysis,params,zones]);
+ // la sagoma cambia (forma, pennello, rianalisi) o si inverte il verso: le zone vanno ricalcolate
+ useEffect(()=>{if(!profile||!analysis)return;let stop=false;
+  fetch("/api/profile/zones",{method:"POST",headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({outline_mm:analysis.outline_mm,ranges_mm:profile.raised_ranges_mm,flip:profile.flip})})
+   .then(r=>r.ok?r.json():null).then(j=>{if(!stop&&j)setZones(j.raised_zones_mm)}).catch(()=>{});
+  return()=>{stop=true}},[analysis?.outline_mm,profile]);
+ async function loadProfile(f:File){
+  if(!analysis){setMessage("Prima analizza la foto dall'alto: serve la lunghezza dell'oggetto.");return}
+  setBusy("Analisi foto di profilo…");
+  try{
+   const shot=await prepareShot(f,2400);const fd=new FormData();
+   fd.append("image",shot.blob,"profilo.jpg");
+   fd.append("options",JSON.stringify({outline_mm:analysis.outline_mm,flip:false}));
+   const r=await fetch("/api/profile",{method:"POST",body:fd});const j=await r.json().catch(()=>null);
+   if(!r.ok||!j){setMessage(j?`${j.message} ${j.hint}`:`Errore del server (${r.status}).`);return}
+   setProfile({...j,flip:false});setZones(j.raised_zones_mm);
+   const max=j.max_thickness_mm;
+   patchA("object_height_mm",max);
+   setParams(p=>({...p,raised_floor_mm:j.raised_floor_mm,height_z:Math.max(1,Math.min(20,Math.ceil((max+6)/7)))}));
+   setMessage(j.raised_floor_mm>0
+    ?`Profilo: spessore massimo ${max} mm, fondo rialzato di ${j.raised_floor_mm} mm sotto la parte sollevata (in verde).`
+    :`Profilo: spessore massimo ${max} mm. L'oggetto appoggia per tutta la lunghezza: fondo piatto.`);
+  }catch{setMessage("Analisi della foto di profilo non riuscita: riprova.")}
+  finally{setBusy("");if(profileInput.current)profileInput.current.value=""}
+ }
+ function dropProfile(){setProfile(null);setZones([]);setParams(p=>({...p,raised_floor_mm:0}))}
  useEffect(()=>{if(!file||!analysis)return;
   // confronto con l'ultima analisi applicata, non col render precedente: così una
   // modifica annullata dal debounce non va persa
@@ -190,14 +219,14 @@ function App(){
    const r=await fetch("/api/recipe/import",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({recipe_json:recipe})});
    const j=await r.json();
    if(!r.ok){setMessage(`${j.message} ${j.hint}`);return}
-   applyOutline(j.outline_mm,"recipe");setParams({...defaults,...j.params});
+   applyOutline(j.outline_mm,"recipe");setParams({...defaults,...j.params});setProfile(null);setZones(j.raised_zones_mm||[]);
    setMessage("Ricetta caricata: sagoma e parametri ripristinati.");
   }catch{setMessage("File non leggibile: serve il JSON scaricato col pulsante «Ricetta».")}
   finally{if(recipeInput.current)recipeInput.current.value=""}
  }
  function redoCorners(){setAnalysis(undefined);setGlb(undefined);setJob("");setStale(false);setCorners([]);edits.current=[];lastCorners.current=undefined;
   setMessage("Clicca i quattro angoli del foglio sulla foto, in qualsiasi ordine.")}
- function choose(f:File){if(source)URL.revokeObjectURL(source);setFile(f);setSource(URL.createObjectURL(f));setAnalysis(undefined);setGlb(undefined);setJob("");setStale(false);setFix(null);lastCorners.current=undefined;edits.current=[];setCorners([]);applied.current=acqRef.current;setMessage("Foto pronta. Avvia il rilevamento.")}
+ function choose(f:File){if(source)URL.revokeObjectURL(source);setFile(f);setSource(URL.createObjectURL(f));setAnalysis(undefined);setGlb(undefined);setJob("");setStale(false);setFix(null);lastCorners.current=undefined;edits.current=[];setCorners([]);applied.current=acqRef.current;setProfile(null);setZones([]);setParams(p=>({...p,raised_floor_mm:0}));setMessage("Foto pronta. Avvia il rilevamento.")}
  function clickCorner(e:React.MouseEvent){if(!img.current||!file||analysis)return;const r=img.current.getBoundingClientRect();const x=(e.clientX-r.left)*img.current.naturalWidth/r.width,y=(e.clientY-r.top)*img.current.naturalHeight/r.height;const next=[...corners,[x,y]];setCorners(next);if(next.length===4)analyze(next)}
  function brushPoint(e:React.PointerEvent){const el=maskImg.current!;const r=el.getBoundingClientRect();const portrait=el.naturalHeight>=el.naturalWidth;return {x:(e.clientX-r.left)/r.width*(portrait?210:297),y:(e.clientY-r.top)/r.height*(portrait?297:210)}}
  async function endStroke(){const pts=stroke.current;stroke.current=[];if(!analysis||!pts.length||brush.mode==="off")return;
@@ -218,7 +247,6 @@ function App(){
     <h2>01 · Acquisizione<Info title="Acquisizione" text="Carica una foto JPEG o PNG con l'oggetto appoggiato su un foglio A4 interamente visibile. «Rileva foglio e oggetto» trova il foglio e ritaglia la sagoma; se il foglio non viene trovato, clicca i suoi quattro angoli direttamente sulla foto."/></h2>
     <label className="drop" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();const f=e.dataTransfer.files[0];if(f)choose(f)}}><input type="file" accept="image/*" onChange={e=>e.target.files?.[0]&&choose(e.target.files[0])}/><span>↑</span><strong>Trascina la foto A4</strong><small>JPEG o PNG · foglio interamente visibile</small></label>
     {file&&<button className="primary" disabled={!!busy} onClick={()=>analyze()}>Rileva foglio e oggetto</button>}
-    <button className="scanstart" onClick={()=>setScanning(true)}>Scansione 3D con smartphone<Info title="Scansione 3D con smartphone" text="Alternativa alla foto singola: il telefono scatta 8-16 foto girando attorno all'oggetto e il computer ne ricostruisce l'ingombro 3D, ricavando anche l'altezza senza calibro. Serve il tappetino A4 con i marker stampato al 100% (assets/scan_mat_a4.pdf). La foto singola resta disponibile e invariata."/></button>
     <button className="scanstart" onClick={()=>recipeInput.current?.click()}>Carica ricetta salvata<Info title="Carica ricetta" text="Riapre un modello salvato col pulsante «Ricetta»: sagoma e parametri tornano come allora, pronti da modificare."/></button>
     <input ref={recipeInput} type="file" accept="application/json,.json" hidden onChange={e=>e.target.files?.[0]&&importRecipe(e.target.files[0])}/>
     <h2>02 · Misure e forma<Info title="Misure e forma" text="Parametri del rilevamento della sagoma. Se la foto è già stata analizzata, ogni modifica fa ripartire l'analisi da sola dopo un attimo."/></h2>
@@ -230,6 +258,21 @@ function App(){
     {acq.shape_mode==="rounded-rect"&&<Field label="Raggio angoli" value={acq.corner_radius_mm} min={0} max={15} step={.5} onChange={v=>patchA("corner_radius_mm",v)} info="Raggio di raccordo degli angoli del rettangolo minimo."/>}
     <div className="checks"><label><input type="checkbox" checked={acq.smooth} onChange={e=>patchA("smooth",e.target.checked)}/>Levigatura contorno<Info title="Levigatura contorno" text="Ammorbidisce il contorno con lo smoothing di Chaikin: meno spigoli e una tasca più fluida. Utile per oggetti dai bordi irregolari."/></label></div>
     {analysis?<div className="metrics"><div><small>Ingombro</small><b>{analysis.bbox_mm.join(" × ")} mm</b></div><div><small>Area</small><b>{Math.round(analysis.area_mm2)} mm²</b></div><div><small>Parallasse</small><b>{((1-analysis.parallax_scale)*100).toFixed(1)}%</b></div></div>:<p className="muted">Le misure compaiono dopo l’analisi.</p>}
+    <h2>Foto di profilo<Info title="Foto di profilo (facoltativa)" text="Una foto di lato serve per oggetti di spessore irregolare. Ne ricava lo spessore massimo (profondità della tasca e altezza del contenitore) e dove l'oggetto sta sollevato dal tavolo: lì il fondo sale e lo sostiene, come i manici di una pinza. Come scattarla: oggetto sul foglio, parallelo al lato lungo; dietro un foglio bianco in piedi; telefono appoggiato sul foglio davanti all'oggetto, obiettivo a filo del piano, dal bordo che nella foto dall'alto sta in basso. Niente marker: la scala viene dalla lunghezza già misurata dall'alto."/></h2>
+    <input ref={profileInput} type="file" accept="image/*" hidden onChange={e=>e.target.files?.[0]&&loadProfile(e.target.files[0])}/>
+    {!profile?<button className="scanstart" disabled={!analysis||!!busy} onClick={()=>profileInput.current?.click()}>Carica la foto di lato</button>
+    :<div className="profilebox">
+      <img src={`data:image/png;base64,${profile.preview_png_b64}`} alt="Profilo laterale con linea del tavolo e parti sollevate"/>
+      <div className="twocol">
+       <label>Spessore massimo<input type="number" min="0" step="0.5" value={acq.object_height_mm} onChange={e=>{const v=Math.max(0,+e.target.value||0);patchA("object_height_mm",v);if(v>0)setParams(p=>({...p,height_z:Math.max(1,Math.min(20,Math.ceil((v+6)/7)))}))}}/></label>
+       <label>Rialzo del fondo<input type="number" min="0" max="60" step="0.5" value={params.raised_floor_mm} onChange={e=>patch("raised_floor_mm",Math.min(60,Math.max(0,+e.target.value||0)))}/></label>
+      </div>
+      <div className="profilebtns">
+       <button disabled={!profile.raised_ranges_mm.length} onClick={()=>setProfile(x=>x&&({...x,flip:!x.flip}))} title="Se la zona verde sta dal lato sbagliato della sagoma">Inverti verso</button>
+       <button onClick={()=>profileInput.current?.click()}>Altra foto</button>
+       <button onClick={dropProfile}>Rimuovi</button>
+      </div>
+     </div>}
     <h2>03 · Parametri<Info title="Parametri" text="Dimensioni e opzioni del bin. Ogni modifica rigenera il modello 3D da sola dopo un attimo; STL e 3MF si scaricano dal fondo pagina."/></h2>
     <div className="twocol"><label>Griglia X<Info title="Griglia X" text="Numero di celle Gridfinity (42 mm l'una) in larghezza. Se la tasca non ci sta, compare un errore col minimo richiesto."/><input type="number" min="1" max="12" value={params.grid_x} onChange={e=>patch("grid_x",int(e.target.value,1,12))}/></label><label>Griglia Y<Info title="Griglia Y" text="Numero di celle Gridfinity (42 mm l'una) in profondità."/><input type="number" min="1" max="12" value={params.grid_y} onChange={e=>patch("grid_y",int(e.target.value,1,12))}/></label><label>Altezza Z<Info title="Altezza Z" text="Altezza del bin in unità Gridfinity da 7 mm: 4 = 28 mm totali."/><input type="number" min="1" max="20" value={params.height_z} onChange={e=>patch("height_z",int(e.target.value,1,20))}/></label><label>Cavità<Info title="Cavità" text="Quante copie identiche della tasca ricavare nel bin, disposte in griglia con 4 mm di parete tra una e l'altra."/><input type="number" min="1" max="6" value={params.cavity_count} onChange={e=>patch("cavity_count",int(e.target.value,1,6))}/></label></div>
     {params.cavity_count>1&&<label className="select"><span>Disposizione<Info title="Disposizione cavità" text="Come affiancare le cavità, riferito all'anteprima a sinistra. «In fila»: una a fianco all'altra in orizzontale, si toccano lungo i lati verticali della sagoma. «In colonna»: una sopra l'altra, si toccano lungo i lati orizzontali. «Automatica» le dispone nella griglia più compatta. Cambiando disposizione cambia la griglia minima richiesta."/></span><select value={params.cavity_layout} onChange={e=>patch("cavity_layout",e.target.value)}><option value="auto">Automatica (compatta)</option><option value="row">In fila (affiancate ↔)</option><option value="column">In colonna (impilate ↕)</option></select></label>}
@@ -249,7 +292,6 @@ function App(){
     <div className="checks"><label><input type="checkbox" checked={params.magnets&&!params.lite_base} disabled={params.lite_base} onChange={e=>patch("magnets",e.target.checked)}/>Magneti Ø6,5<Info title="Magneti Ø6,5" text="Fori Ø6,5 × 2,4 mm sotto i quattro angoli di ogni piedino, per i magneti standard Gridfinity: il bin resta ancorato alla base."/></label><label><input type="checkbox" checked={params.screws&&!params.lite_base} disabled={params.lite_base} onChange={e=>patch("screws",e.target.checked)}/>Viti M3<Info title="Viti M3" text="Fori Ø3 mm profondi 6 negli stessi punti dei magneti, per fissare il bin alla base con viti M3."/></label><label><input type="checkbox" checked={params.magnet_chamfer} disabled={!params.magnets||params.lite_base} onChange={e=>patch("magnet_chamfer",e.target.checked)}/>Smusso magneti<Info title="Smusso magneti" text="Svasatura conica all'imbocco dei fori magnete: inserimento più facile e primo layer più pulito. Attivo solo con i magneti."/></label><label><input type="checkbox" checked={params.stacking_lip} onChange={e=>patch("stacking_lip",e.target.checked)}/>Stacking lip<Info title="Stacking lip" text="Bordo superiore sagomato col profilo Gridfinity: un altro bin appoggiato sopra si centra da solo e resta impilato. Aggiunge 4,75 mm all'altezza."/></label><label><input type="checkbox" checked={params.lite_base} onChange={e=>patch("lite_base",e.target.checked)}/>Base lite<Info title="Base lite" text="Svuota da sotto i piedini di ogni cella, lasciando pareti da 1,2 mm e un fondo pieno sotto la tasca: meno materiale e tempo di stampa. Non compatibile con magneti e viti, che cadrebbero nel vuoto."/></label></div>
    </aside>
    <article>
-    {scanning&&<ScanPanel Info={Info} Viewer={Viewer} onClose={()=>setScanning(false)} onOutline={applyScan}/>}
     <div className="stage">
      {analysis&&!analysis.preview_png_b64?<div className="viewerwrap solo"><Viewer data={glb}/>{stale&&<span className="stale">Modello non aggiornato: non corrisponde ai parametri attuali</span>}</div>:!source?<div className="empty"><span>42</span><h1>Dal profilo reale<br/>al bin perfetto.</h1><p>Fotografa l’oggetto su un A4. Il foglio diventa il riferimento metrico.</p><p className="by">Progettato e sviluppato da Giuseppe Lupo</p></div>:analysis?<div className="split"><div>
       <div className="brushbar">
@@ -260,7 +302,11 @@ function App(){
        <Info title="Pennello di correzione" text="Corregge la maschera rilevata: «+ Aggiungi» include zone mancanti (parti chiare dell'oggetto), «− Cancella» rimuove ombre o sbavature. Regola il raggio col cursore e trascina direttamente sul disegno: contorno, misure e modello 3D si aggiornano da soli."/>
       </div>
       <div className="maskwrap" style={{cursor:brush.mode==="off"?"default":"none"}} onPointerDown={brushDown} onPointerMove={brushMove} onPointerUp={endStroke} onPointerLeave={()=>setCursor(null)}>
-       <img ref={maskImg} src={`data:image/png;base64,${analysis.preview_png_b64}`} draggable={false}/>
+       <div className="maskstack">
+        <img ref={maskImg} src={`data:image/png;base64,${analysis.preview_png_b64}`} draggable={false}/>
+        {zones.length>0&&params.raised_floor_mm>0&&(()=>{const el=maskImg.current;const portrait=!el||el.naturalHeight>=el.naturalWidth;const W=portrait?210:297,H=portrait?297:210;
+         return <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">{zones.map((z,i)=><polygon key={i} points={z.map(([x,y])=>`${x},${-y}`).join(" ")}/>)}</svg>})()}
+       </div>
        {cursor&&brush.mode!=="off"&&(()=>{const el=maskImg.current;const scale=el?el.getBoundingClientRect().width/(el.naturalHeight>=el.naturalWidth?210:297):2;return <span className="brushcursor" style={{left:cursor.x,top:cursor.y,width:brush.radius*2*scale,height:brush.radius*2*scale,borderColor:brush.mode==="add"?"#4caf7d":"#ed684b"}}/>})()}
       </div>
       <small>{brush.mode==="off"?"Contorno rilevato · scala 0,1 mm/px":"Trascina sul disegno per correggere la maschera"}</small>

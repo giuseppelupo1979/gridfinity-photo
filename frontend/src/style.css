@@ -173,3 +173,5 @@ header .credit strong{color:#172126;font-weight:700}
 .cornerreset{position:absolute;top:10px;left:10px;border:0;border-radius:8px;background:#fff;padding:8px 12px;font-weight:700;cursor:pointer}
 .scanviewer{height:280px;border-radius:12px;overflow:hidden;margin-top:12px}.scanviewer .viewer{min-height:0;height:100%}
 .brushbar{flex-wrap:wrap}
+.maskstack{position:relative;margin:auto;display:flex;max-width:100%}.maskstack img{display:block}.maskstack svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}.maskstack polygon{fill:#4caf7d66;stroke:#2e8b57;stroke-width:.6}
+.profilebox{display:grid;gap:8px;margin-top:4px}.profilebox img{width:100%;border-radius:9px;border:1px solid #dcd7ce;background:#fff}.profilebtns{display:flex;gap:6px;flex-wrap:wrap}.profilebtns button{border:1px solid #aaa69d;border-radius:8px;background:#fff;padding:7px 10px;font-size:12px;font-weight:700;cursor:pointer}.profilebtns button:disabled{opacity:.45;cursor:default}
