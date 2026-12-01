@@ -7,7 +7,7 @@ in un bin Gridfinity su misura, esportabile in **STL** e **3MF**. Il foglio A4 f
 riferimento metrico: nessuna API esterna, nessun CDN, nessuna telemetria — le immagini
 non lasciano mai la macchina su cui gira il server.
 
-> **Repo privato.** Contiene anche `genera_modello.py`, lo script originale verificato
+> Il repository contiene anche `genera_modello.py`, lo script originale verificato
 > da cui deriva il motore geometrico della webapp.
 
 ---
@@ -207,6 +207,8 @@ SPA React (Vite + TypeScript) in un solo file:
 Script originale (bin 3×2×4 per Ricoh GR III) conservato come **riferimento
 verificato**: stesso profilo a 4 livelli e stesso motore booleano della webapp, ma con
 misure cablate. Non viene importato dalla webapp.
+Si lancia con `python3 genera_modello.py [cartella]`: senza argomento scrive STL e 3MF
+in `generated/ricoh_gr3/`.
 
 ### `tests/`
 
@@ -555,7 +557,7 @@ sudo apt install -y nodejs
 
 ```bash
 sudo useradd -r -m -d /opt/gridfinity -s /usr/sbin/nologin gridfinity
-# repo privato: usare un deploy key o un fine-grained token in sola lettura
+# con un fork privato: usare un deploy key o un fine-grained token in sola lettura
 sudo -u gridfinity git clone git@github.com:giuseppelupo1979/gridfinity-photo.git /opt/gridfinity/app
 cd /opt/gridfinity/app
 sudo -u gridfinity python3 -m venv .venv
