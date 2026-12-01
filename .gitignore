@@ -18,3 +18,9 @@ generated/
 
 # certificato HTTPS locale (GF_HTTPS=1 ./run.sh): mai nel repository
 .certs/
+
+# Materiale di lavoro, resta solo in locale
+linkedin/
+PROMPT_*.md
+SCAN_PROGRESS.md
+DISCLAIMER_DIPENDENZE_MANCANTI.md

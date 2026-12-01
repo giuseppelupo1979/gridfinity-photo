@@ -156,7 +156,10 @@ def write_3mf(mesh, path):
 
 
 
-out = '/Users/giuseppelupo/Desktop/codice/RaspberryPiZero/gridfinity_ricoh_gr3'
+# Output folder: first CLI argument, otherwise generated/ricoh_gr3 next to this script.
+import sys
+out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), 'generated', 'ricoh_gr3')
 os.makedirs(out, exist_ok=True)
 
 VARIANTS = [
